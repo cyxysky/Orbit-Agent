@@ -1,8 +1,9 @@
 import type { BrowserSession, BrowserActionResult } from './browser-session.ts';
 import type { BrowserCodeAttachmentBinding, BrowserCodeCredentialBinding } from './browser-code-runner.ts';
+import type { BrowserStateCoverage } from './browser-state-reader.ts';
 import { z } from 'zod';
 import { visualBrowserInputSchema } from '../interaction-schema.ts';
-import { browserCodeDescription } from '../index.ts';
+import { browserCodeDescription, browserStateReadShape } from '../index.ts';
 import { CodedError, ERROR_CODES } from '../../errors.ts';
 
 export const browserSessionCommandShape = {
@@ -10,9 +11,8 @@ export const browserSessionCommandShape = {
   reason: z.string().min(1).max(300).optional(),
   action: z.enum(['code','state','snapshot','dismissSurface','navigate','tabs','observe','act','images','waitForHumanVerification']),
   code: z.string().min(1).max(40000).optional().describe(browserCodeDescription),
-  scope: z.enum(['active','all']).optional(), frame: z.string().min(1).max(200).optional(),
-  selector: z.string().min(1).max(2000).optional(), query: z.string().min(1).max(300).optional(),
-  cursor: z.string().min(1).max(1000).optional(), maxOutputChars: z.number().int().min(1000).max(200000).optional(),
+  ...browserStateReadShape,
+  maxOutputChars: z.number().int().min(1000).max(200000).optional(),
   snapshotView: z.enum(['actionable','full','text']).optional(), snapshotCursor: z.string().optional(),
 };
 const commandSchema = z.object(browserSessionCommandShape);
@@ -38,21 +38,25 @@ export async function executeBrowserSessionOperation(session: BrowserSession, co
     try {
       const snapshot = await session.readDomObservationSnapshot({ mode: command.snapshotView || 'actionable',
         cursor: command.snapshotCursor, maxOutputChars: command.maxOutputChars || 12000 });
+      if (command.snapshotCursor) {
+        return { ok: true, data: snapshot, summary: `Read ${snapshot.returnedEntries} more ${snapshot.mode} DOM entries.` };
+      }
       const activeAx = await session.readBrowserState({ scope: 'active', maxOutputChars: 8000, abortSignal: signal });
       const activeAxData = activeAx.data && typeof activeAx.data === 'object'
-        ? activeAx.data as { pageState?: string; truncated?: boolean; nextCursor?: string } : undefined;
+        ? activeAx.data as { pageState?: string; truncated?: boolean; nextCursor?: string; coverage?: BrowserStateCoverage } : undefined;
       return { ok: true, data: { ...snapshot,
         playwrightAx: activeAxData?.pageState || (activeAx.ok ? '' : activeAx.actual || '[Playwright AX snapshot unavailable]'),
         playwrightAxTruncated: activeAxData?.truncated === true,
+        ...(activeAxData?.coverage ? { playwrightAxCoverage: activeAxData.coverage } : {}),
         ...(activeAxData?.nextCursor ? { playwrightAxCursor: activeAxData.nextCursor } : {}) },
-        summary: `Read ${snapshot.returnedEntries} ${snapshot.mode} browser snapshot entries and the active Playwright AX tree; use current DOM UIDs or roles/names for locators and nextCursor when hasMore is true.` };
+        summary: `Read ${snapshot.returnedEntries} ${snapshot.mode} DOM entries and the active Playwright AX tree. Continue DOM with snapshotCursor and AX with state cursor.` };
     } catch (error) {
       return { ok: false, failureCategory: ERROR_CODES.BROWSER_SNAPSHOT_STALE,
         actual: error instanceof Error ? error.message : String(error) };
     }
   }
   if (command.action === 'dismissSurface') {
-    const result = await session.dismissBrowserSurface({ abortSignal: signal });
+    const result = await session.dismissBrowserSurface({ abortSignal: signal, dismissToSurfaceId: command.dismissToSurfaceId });
     const observation = options.imageInputAvailable === false ? undefined
       : await session.captureBrowserObservation(options.runId || 'browser', signal).catch(() => undefined);
     if (mode === 'visual') {
@@ -60,6 +64,8 @@ export async function executeBrowserSessionOperation(session: BrowserSession, co
       return { ...result,
         data: { method: resultData.method, point: resultData.point, outcome: resultData.outcome,
           closureConfirmed: resultData.closureConfirmed, urlChanged: resultData.urlChanged,
+          ...(command.dismissToSurfaceId ? { targetSurfaceId: resultData.targetSurfaceId, closedSurfaces: resultData.closedSurfaces,
+            activeSurfaceId: resultData.activeSurfaceId } : {}),
           ...(typeof resultData.error === 'string' ? { error: resultData.error } : {}) },
         ...(observation ? { browserObservation: observation, referenceImagePath: observation.path } : {}) };
     }
@@ -88,10 +94,14 @@ export async function executeBrowserSessionOperation(session: BrowserSession, co
       // visible service errors are not lost just because no input was attempted.
       return withVisiblePageErrors(result, data.postActionState || data.recoveryState);
     }
+    if (result.ok && !skippedAction && !attemptedAction && data.observedDomUnchanged === true && !data.networkErrorCount) {
+      const text = typeof data.result === 'string' ? data.result : JSON.stringify(data.result);
+      return withPageErrorIndicators(result, visiblePageErrorIndicators(text));
+    }
     // Preserve the execution result and attach one bounded live observation
     // after attempted input or a failed cell whose input outcome is uncertain.
     const recovery = skippedAction || (!attemptedAction && !result.ok);
-    const currentState = await session.readBrowserState({ scope: 'active', maxOutputChars: recovery ? 8000 : 4000, abortSignal: signal })
+    const currentState = await session.readBrowserState({ scope: 'active', maxOutputChars: data.actionFailure ? 2200 : recovery ? 8000 : 4000, abortSignal: signal })
       .catch((error) => ({ ok: false, actual: error instanceof Error ? error.message : String(error) }));
     return withVisiblePageErrors({
       ...result,
@@ -111,7 +121,12 @@ export async function executeBrowserSessionOperation(session: BrowserSession, co
 }
 
 function withVisiblePageErrors(result: BrowserActionResult, state: unknown): BrowserActionResult {
-  const indicators = visiblePageErrorIndicators(state);
+  const envelope = state && typeof state === 'object' ? state as { data?: unknown } : undefined;
+  const data = envelope?.data && typeof envelope.data === 'object' ? envelope.data as { pageState?: unknown } : undefined;
+  return withPageErrorIndicators(result, visiblePageErrorIndicators(data?.pageState));
+}
+
+function withPageErrorIndicators(result: BrowserActionResult, indicators: string[]): BrowserActionResult {
   if (!indicators.length) return result;
   const data = result.data && typeof result.data === 'object' ? result.data as Record<string, unknown> : {};
   return {
@@ -121,12 +136,15 @@ function withVisiblePageErrors(result: BrowserActionResult, state: unknown): Bro
   };
 }
 
-function visiblePageErrorIndicators(state: unknown) {
-  const result = state && typeof state === 'object' ? state as { data?: unknown } : undefined;
-  const data = result?.data && typeof result.data === 'object' ? result.data as { pageState?: unknown } : undefined;
-  if (typeof data?.pageState !== 'string') return [];
-  return data.pageState.split(/\r?\n/)
-    .filter((line) => /\[(?:4|5)\d\d\]|\b(?:HTTP|status)\s*:?\s*[45]\d\d\b|\b[45]\d\d\s+(?:gateway time-?out|bad gateway|internal server error|service unavailable|unauthorized|forbidden|not found)\b|\b(?:internal server error|service unavailable|server error|network error|request failed)\b|(?:服务器|服务端)(?:出错|错误|异常)|内部服务器错误|服务(?:暂时)?不可用|网络(?:错误|异常)|请求失败/i.test(line))
-    .slice(0, 3)
-    .map((line) => line.trim().slice(0, 400));
+function visiblePageErrorIndicators(text: unknown) {
+  if (typeof text !== 'string') return [];
+  const indicators: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const match = /\[(?:4|5)\d\d\]|\b(?:HTTP|status)\s*:?\s*[45]\d\d\b|\b[45]\d\d\s+(?:gateway time-?out|bad gateway|internal server error|service unavailable|unauthorized|forbidden|not found)\b|\b(?:internal server error|service unavailable|server error|network error|request failed)\b|(?:服务器|服务端)(?:出错|错误|异常)|内部服务器错误|服务(?:暂时)?不可用|网络(?:错误|异常)|请求失败/i.exec(line);
+    if (!match) continue;
+    const start = Math.max(0, match.index - 120);
+    indicators.push(line.slice(start, start + 400).trim());
+    if (indicators.length === 3) break;
+  }
+  return indicators;
 }

@@ -1777,25 +1777,20 @@ class DocumentJob:
             postprocess_ooxml(self)
 
     def _source_location(self):
-        expected = str(self.source_path.resolve())
-        matches = []
-        for frame in inspect.stack():
-            try:
-                if str(Path(frame.filename).resolve()) == expected:
-                    matches.append({'line': int(frame.lineno), 'column': 1})
-            except Exception:
-                continue
-        if not matches:
+        expected = str(self.source_path)
+        innermost = outermost = None
+        frame = sys._getframe(1)
+        while frame is not None:
+            if frame.f_code.co_filename == expected:
+                if innermost is None:
+                    innermost = frame.f_lineno
+                outermost = frame.f_lineno
+            frame = frame.f_back
+        if innermost is None:
             return {}
-        # inspect.stack() is ordered from the innermost frame outwards. The
-        # first authored frame is the real facade call inside a reusable
-        # helper; that is the line whose geometry or text policy must change.
-        # Preserve the outer call separately for dependency context without
-        # mislabeling it as the failing add_* statement.
-        location = dict(matches[0])
-        if matches[-1]['line'] != matches[0]['line']:
-            location['callLine'] = matches[-1]['line']
-            location['callColumn'] = matches[-1]['column']
+        location = {'line': innermost, 'column': 1}
+        if outermost != innermost:
+            location.update(callLine=outermost, callColumn=1)
         return location
 
     def register_element(self, element_id, kind, target=None, locator=None, force_artifact_name=False,
@@ -9637,6 +9632,7 @@ def main():
     parser.add_argument('--read-input')
     parser.add_argument('--read-selection')
     parser.add_argument('--read-result')
+    parser.add_argument('--preview-input')
     parser.add_argument('--output')
     parser.add_argument('--preview')
     parser.add_argument('--assets')
@@ -9665,6 +9661,31 @@ def main():
             if document is None or not document.supportsService(expected_service(args.document_type)):
                 raise RuntimeError(f'LibreOffice warmup could not load {args.document_type}')
             print(json.dumps({'ready': True, 'documentType': args.document_type}))
+        finally:
+            close_component(document)
+            shutdown_office(process, desktop)
+        return
+    if args.preview_input:
+        if not args.preview:
+            raise ValueError('preview is required for PDF export')
+        source, preview = Path(args.preview_input).resolve(), Path(args.preview).resolve()
+        process = desktop = document = None
+        try:
+            process, context, desktop = connect_office(soffice, profile, args.uno_pipe)
+            document = desktop.loadComponentFromURL(source.as_uri(), '_blank', 0, (
+                property_value('Hidden', True), property_value('ReadOnly', True),
+                property_value('Silent', True),
+                property_value('MacroExecutionMode', uno.getConstantByName('com.sun.star.document.MacroExecMode.NEVER_EXECUTE')),
+                property_value('UpdateDocMode', uno.getConstantByName('com.sun.star.document.UpdateDocMode.NO_UPDATE')),
+            ))
+            if document is None or not document.supportsService(expected_service(args.document_type)):
+                raise ValueError(f'LibreOffice could not reopen the generated document as {args.document_type}')
+            document.storeToURL(preview.as_uri(), (
+                property_value('FilterName', PDF_FILTERS[args.document_type]), property_value('Overwrite', True),
+            ))
+            if not preview.is_file() or preview.stat().st_size < 64:
+                raise RuntimeError('LibreOffice could not export a PDF preview')
+            print(json.dumps({'bytes': preview.stat().st_size}))
         finally:
             close_component(document)
             shutdown_office(process, desktop)

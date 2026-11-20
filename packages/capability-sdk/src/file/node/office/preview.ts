@@ -318,7 +318,7 @@ export async function registerOfficePreview(input: {
 }
 
 async function renderSharedPdf(buffer: Buffer, requestedPages: unknown, root: string | undefined, renderer: 'pdf' | 'libreoffice-pdf') {
-  const directory = previewDirectory({ buffer, extension: '.pdf', root });
+  const directory = previewDirectory({ buffer, extension: '.pdf-page-check-v2', root });
   return withPreviewLock(directory, () => renderPdfPages(buffer, directory, requestedPages, renderer));
 }
 

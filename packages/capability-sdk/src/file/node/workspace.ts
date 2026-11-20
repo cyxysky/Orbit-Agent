@@ -165,7 +165,9 @@ type DocumentAsset = {
   optimized?: boolean;
 };
 
-function describeDocumentAsset(asset: DocumentAsset) {
+type DocumentAssetSource = Pick<DocumentAsset, 'origin' | 'ref'> & { name: string; path: string };
+
+function describeDocumentAsset(asset: Omit<DocumentAsset, 'sha256'> & { sha256?: string }) {
   return {
     assetName: asset.assetName,
     bytes: asset.bytes,
@@ -295,9 +297,14 @@ function assetFileName(name: string, namespace: string, claimed: Set<string>) {
     claimed.add(base.toLowerCase());
     return base;
   }
-  const alternate = `${normalizedNamespace}-${randomUUID().slice(0, 8)}-${parsed.name}${parsed.ext}`;
-  claimed.add(alternate.toLowerCase());
-  return alternate;
+  let index = 2;
+  while (true) {
+    const alternate = `${normalizedNamespace}-${parsed.name}-${index++}${parsed.ext}`;
+    if (!claimed.has(alternate.toLowerCase())) {
+      claimed.add(alternate.toLowerCase());
+      return alternate;
+    }
+  }
 }
 
 async function visibleFiles(directory: string) {
@@ -328,26 +335,13 @@ async function visibleFilesRecursive(directory: string, relative = ''): Promise<
   }
 }
 
-/**
- * Materialize the only local filesystem visible to an Office draft.  This is
- * a per-run, copied asset workspace: uploads, downloads, and final generated
- * artifacts are available by deterministic names, never by host paths.
- */
-export async function syncDocumentAssets(
+async function discoverDocumentAssets(
   runId: string | undefined,
-  attachmentBindings: FileAttachmentBinding[] = [],
-): Promise<DocumentAsset[]> {
-  const destination = artifactDir(runId, 'document-assets');
-  await mkdir(destination, { recursive: true });
-  const cachePath = path.join(destination, '.asset-cache.json');
-  type CachedAsset = Pick<DocumentAsset, 'bytes' | 'height' | 'optimized' | 'sha256' | 'width'> & { pipelineVersion: string; sourceSha256: string };
-  let cache: Record<string, CachedAsset> = {};
-  try {
-    cache = JSON.parse(await readFile(cachePath, 'utf8')) as Record<string, CachedAsset>;
-  } catch {
-    // The asset cache is optional and recreated after an interrupted write.
-  }
-  const sources: Array<{ name: string; path: string; origin: DocumentAsset['origin']; ref?: string }> = [];
+  attachmentBindings: FileAttachmentBinding[],
+  documentId?: string,
+) {
+  const sources: DocumentAssetSource[] = [];
+  const ownerId = process.platform === 'win32' ? documentId?.toLowerCase() : documentId;
   for (const binding of attachmentBindings) {
     if (!binding.name || !binding.path) continue;
     sources.push({ name: binding.name, path: binding.path, origin: 'attachment', ref: binding.ref });
@@ -357,22 +351,72 @@ export async function syncDocumentAssets(
     const files = origin !== 'downloads'
       ? await visibleFilesRecursive(directory)
       : (await visibleFiles(directory)).map((entry) => ({ name: entry.name, path: path.join(directory, entry.name) }));
+    files.sort((left, right) => left.path < right.path ? -1 : left.path > right.path ? 1 : 0);
     for (const entry of files) {
+      if (origin === 'generated' && ownerId) {
+        const segments = path.relative(directory, entry.path).split(path.sep);
+        const owner = process.platform === 'win32' ? segments[0].toLowerCase() : segments[0];
+        if (segments.length === 3 && owner === ownerId && /^[a-f0-9]{64}$/.test(segments[1])) continue;
+      }
       sources.push({ name: entry.name, path: entry.path, origin: origin === 'downloads' ? 'download' : 'generated',
         ref: path.relative(currentNodeFileWorkspaceHost().artifactsRoot, entry.path).split(path.sep).join('/') });
     }
   }
   const claimed = new Set<string>();
+  const discovered: Array<DocumentAssetSource & { assetName: string; bytes: number }> = [];
+  for (let offset = 0; offset < sources.length; offset += 16) {
+    const batch = sources.slice(offset, offset + 16);
+    const metadata = await Promise.all(batch.map((source) => stat(source.path).catch(() => undefined)));
+    for (const [index, source] of batch.entries()) {
+      const info = metadata[index];
+      if (!info?.isFile()) continue;
+      const assetName = assetFileName(
+        source.name, source.origin === 'attachment' ? `attachment-${source.ref || 'file'}` : source.origin, claimed,
+      );
+      discovered.push({ ...source, assetName, bytes: info.size });
+    }
+  }
+  return discovered;
+}
+
+function documentAssetsPath(runId: string | undefined, documentId?: string) {
+  const root = artifactDir(runId, 'document-assets');
+  return documentId ? path.join(root, sanitizeFileName(documentId, 'document')) : root;
+}
+
+/**
+ * Materialize the only local filesystem visible to an Office draft.  This is
+ * a per-run, copied asset workspace: uploads, downloads, and final generated
+ * artifacts are available by deterministic names, never by host paths.
+ */
+export async function syncDocumentAssets(
+  runId: string | undefined,
+  attachmentBindings: FileAttachmentBinding[] = [],
+  documentId?: string,
+): Promise<DocumentAsset[]> {
+  const sources = await discoverDocumentAssets(runId, attachmentBindings, documentId);
+  const destination = documentAssetsPath(runId, documentId);
+  await mkdir(destination, { recursive: true });
+  const cachePath = path.join(destination, '.asset-cache.json');
+  type CachedAsset = Pick<DocumentAsset, 'bytes' | 'height' | 'optimized' | 'sha256' | 'width'> & { pipelineVersion: string; sourceSha256: string };
+  let cache: Record<string, CachedAsset> = {};
+  try {
+    cache = JSON.parse(await readFile(cachePath, 'utf8')) as Record<string, CachedAsset>;
+  } catch {
+    // The asset cache is optional and recreated after an interrupted write.
+  }
   const result: DocumentAsset[] = [];
+  const currentNames = new Set(sources.map((source) => source.assetName));
+  for (const fileName of Object.keys(cache)) {
+    if (currentNames.has(fileName) || /[\\/:]/.test(fileName) || fileName.startsWith('.')) continue;
+    await unlink(path.join(destination, fileName)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    delete cache[fileName];
+  }
   for (const source of sources) {
     try {
-      const metadata = await stat(source.path);
-      if (!metadata.isFile()) continue;
-      const assetName = assetFileName(
-        source.name,
-        source.origin === 'attachment' ? `attachment-${source.ref || 'file'}` : source.origin,
-        claimed,
-      );
+      const { assetName } = source;
       const target = path.join(destination, assetName);
       const sourceSha256 = await sha256File(source.path);
       const cached = cache[assetName];
@@ -524,8 +568,7 @@ export async function listOfficeDraftCatalog(runId: string | undefined): Promise
 
 export async function listOfficeDrafts(input: { runId?: string }): Promise<FileArtifactOperationResult> {
   try {
-    const drafts = await listOfficeDraftCatalog(input.runId);
-    const assets = await syncDocumentAssets(input.runId);
+    const [drafts, assets] = await Promise.all([listOfficeDraftCatalog(input.runId), discoverDocumentAssets(input.runId, [])]);
     return { ok: true, actual: JSON.stringify({ kind: 'office-draft-catalog', availableAssets: assets.map(describeDocumentAsset), drafts: drafts.map((draft) => ({
       ...draft, sourceRead: { action: 'readSource', documentId: draft.documentId },
     })) }) };
@@ -1162,7 +1205,7 @@ async function generateValidatedDraftCandidate(input: {
   // Execute the candidate from an isolated source file. The committed
   // workspace is only replaced after every validation gate succeeds.
   await input.onProgress?.({ phase: 'assets', message: '正在同步文件素材' });
-  const assets = await syncDocumentAssets(input.runId, input.attachmentBindings);
+  const assets = await syncDocumentAssets(input.runId, input.attachmentBindings, input.draft.documentId);
   const { officeGenerationRuntimeFingerprint } = await import('./office/runtime-fingerprint.ts');
   const assetFingerprint = documentAssetsFingerprint(assets, await officeGenerationRuntimeFingerprint(input.draft.generator), input.draft);
   const extension = path.extname(input.draft.fileName).toLowerCase();
@@ -1203,17 +1246,25 @@ async function generateValidatedDraftCandidate(input: {
   await writeFile(candidateSourcePath, input.draft.program, { encoding: 'utf8', flag: 'wx' });
   let cacheCompleted = false;
   try {
-    const generated = await (await import('./generate.ts')).generateFileToPaths({
+    const { generateFileToPaths } = await import('./generate.ts');
+    const generation = generateFileToPaths({
       ...input.draft,
       programPath: candidateSourcePath,
       outputPath: cache.artifactPath,
       previewPath: cache.previewPath,
-      assetsPath: artifactDir(input.runId, 'document-assets'),
+      assetsPath: documentAssetsPath(input.runId, input.draft.documentId),
       generator: input.draft.generator,
       requiredSourceAssetName: input.draft.sourceDocument?.assetName,
       abortSignal: input.abortSignal,
       onProgress: input.onProgress,
     });
+    void import('./office/validation.ts').catch(() => undefined);
+    if (input.draft.generator === 'uno') {
+      void import('./office/render-validation.ts')
+        .then(({ prepareOfficeRendererValidation }) => prepareOfficeRendererValidation())
+        .catch(() => undefined);
+    }
+    const generated = await generation;
     await writeFile(cache.metadataPath, JSON.stringify({
       assetFingerprint, diagnostics: generated.diagnostics,
       artifactDigest: await sha256File(generated.outputPath),
@@ -1267,13 +1318,13 @@ async function prepareValidatedDraft(input: {
       throw error;
     }
     if (input.draft.validationEvidence) input.draft.validationEvidence.stage = 'execution';
+    const unoStrict = input.draft.generator === 'uno';
     const candidate = await generateValidatedDraftCandidate(input);
     if (input.draft.validationEvidence) input.draft.validationEvidence.stage = 'artifact-validation';
     await input.onProgress?.({ phase: 'artifact-validation', message: '正在执行统一 Office、字体和嵌入图片检查' });
-    const unoStrict = input.draft.generator === 'uno';
     const elementMap = unoStrict ? generatedElementMap(candidate.generated.diagnostics) : [];
     const sourceAbsolutePath = input.draft.operation === 'modify' && input.draft.sourceDocument
-      ? path.join(artifactDir(input.runId, 'document-assets'), input.draft.sourceDocument.assetName)
+      ? path.join(documentAssetsPath(input.runId, input.draft.documentId), input.draft.sourceDocument.assetName)
       : undefined;
     let validation: ValidatedDraftCandidate['validation'] = await (await import('./office/validation.ts')).validateOfficeArtifact({
       absolutePath: candidate.generated.outputPath,
@@ -1488,7 +1539,7 @@ async function validateDraftSourceUnit(input: {
     }
     await mkdir(directory, { recursive: true });
     await writeFile(sourcePath, isolatedSource, 'utf8');
-    const assets = await syncDocumentAssets(input.runId, input.attachmentBindings);
+    const assets = await syncDocumentAssets(input.runId, input.attachmentBindings, input.draft.documentId);
     await input.onProgress?.({ phase: 'unit-execute', message: `正在隔离执行 ${input.sourceUnitPath}` });
     if (input.draft.validationEvidence) input.draft.validationEvidence.stage = 'execution';
     const generated = await (await import('./generate.ts')).generateFileToPaths({
@@ -1496,7 +1547,7 @@ async function validateDraftSourceUnit(input: {
       programPath: sourcePath,
       outputPath,
       previewPath,
-      assetsPath: artifactDir(input.runId, 'document-assets'),
+      assetsPath: documentAssetsPath(input.runId, input.draft.documentId),
       generator: input.draft.generator,
       requiredSourceAssetName: input.draft.sourceDocument?.assetName,
       abortSignal: input.abortSignal,
@@ -1506,7 +1557,7 @@ async function validateDraftSourceUnit(input: {
     const unoStrict = input.draft.generator === 'uno';
     const elementMap = unoStrict ? generatedElementMap(generated.diagnostics) : [];
     const sourceAbsolutePath = input.draft.operation === 'modify' && input.draft.sourceDocument
-      ? path.join(artifactDir(input.runId, 'document-assets'), input.draft.sourceDocument.assetName)
+      ? path.join(documentAssetsPath(input.runId, input.draft.documentId), input.draft.sourceDocument.assetName)
       : undefined;
     let validation: ValidatedDraftCandidate['validation'] = await (await import('./office/validation.ts')).validateOfficeArtifact({
       absolutePath: generated.outputPath,
@@ -1917,7 +1968,9 @@ async function planFileArtifactUnlocked(input: PlanArtifactInput): Promise<FileA
         }),
       };
     }
-    const assets = await syncDocumentAssets(input.runId, input.attachmentBindings);
+    const assets = input.operation === 'modify' || input.sourceAttachmentId
+      ? await syncDocumentAssets(input.runId, input.attachmentBindings, documentId)
+      : [];
     const sourcePlan = await plannedSourceDocument(input, assets);
     const generator = configuredOfficeGenerator(requestedFileName, sourcePlan.operation);
     // Planning and authoring can overlap Office/module initialization. Warmup
@@ -2274,7 +2327,7 @@ export async function planFileArtifact(input: PlanArtifactInput): Promise<FileAr
   if (!result.ok) return result;
   try {
     const payload = JSON.parse(result.actual) as Record<string, unknown>;
-    const assets = await syncDocumentAssets(input.runId, input.attachmentBindings);
+    const assets = await discoverDocumentAssets(input.runId, input.attachmentBindings || [], documentId);
     return {
       ...result,
       actual: JSON.stringify({

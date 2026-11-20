@@ -69,10 +69,11 @@ async function browserResult(
   id: string,
   result: BrowserActionResult,
 ): Promise<CapabilityResult> {
+  const payload = result.data ?? (result.ok ? result.actual : undefined);
   const data = {
     browserSessionId: id,
     ...(result.data && typeof result.data === 'object' && !Array.isArray(result.data)
-      ? result.data : {result: result.data ?? result.actual}),
+      ? result.data : payload !== undefined ? { result: payload } : {}),
     ...(result.manualVerification ? { manualVerification: result.manualVerification, waitingForClient: true } : {}),
     ...(result.browserObservation ? { observation: result.browserObservation } : {}),
   };
@@ -94,7 +95,7 @@ async function browserResult(
         content,
         error: {
           code: normalizeErrorCode(result.failureCategory, ERROR_CODES.BROWSER_OPERATION_FAILED),
-          message: browserOperationSummary(result),
+          message: result.actual || browserOperationSummary(result),
           details: data,
         },
       };
@@ -324,7 +325,7 @@ export function createBrowserMcpCapability(options: BrowserMcpOptions = {}): Cap
     title: 'Explicit browser sessions',
     summary: '<system_skill><id>com.webpilot.browser.mcp/runtime</id><title>Explicit browser sessions</title><required>true</required></system_skill>',
     required: true,
-    content: 'Inspect returned DOM and actual screenshot images after actions. Use dismissSurface for an observed popup/menu/dialog; it prefers a unique semantic Close/Cancel or close-icon control within that surface, then falls back to (0,0). No observed surface means no input. Check closureConfirmed; unverified closure is a failed result. Explicit observed Close/Cancel controls are valid too. observe returns observationId for act; coordinates use CSS viewport pixels. act supports complete clicks, drags, scrolls, typing and key chords. state reads AX; snapshot reads interactive DOM plus AX. navigate/tabs manage pages through browser controls. images rereads known observations. Only actions listed in this schema are available. Use the browser tool with action="open" first. Pass its exact browserSessionId to every subsequent action. code executes JavaScript with page, browser and nodeRepl. snapshot reads page/tabs without running code. close releases the session. Do not invent or reuse closed session ids.',
+    content: 'Inspect returned DOM and actual screenshot images after actions. Use dismissSurface for an observed popup/menu/dialog; it prefers a unique semantic Close/Cancel or close-icon control within that surface, then falls back to (0,0). Use dismissToSurfaceId to close verified descendant popups while leaving an observed ancestor open. Read closureConfirmed. Use state with scope=surface to enumerate the active popup. Explicit observed Close/Cancel controls are valid too. observe returns observationId for act; coordinates use CSS viewport pixels. act supports complete clicks, drags, scrolls, typing and key chords. state reads AX; snapshot reads interactive DOM plus AX. navigate/tabs manage pages through browser controls. images rereads known observations. Only actions listed in this schema are available. Use the browser tool with action="open" first. Pass its exact browserSessionId to every subsequent action. code executes JavaScript with page, browser and nodeRepl. snapshot reads page/tabs without running code. close releases the session. Do not invent or reuse closed session ids.',
   } as const;
   return {
     manifest: {
@@ -359,7 +360,7 @@ export function createBrowserMcpCapability(options: BrowserMcpOptions = {}): Cap
         tools: {
           browser: defineCapabilityTool({
             name: 'browser',
-            description: 'Browser sessions with open/close, code, state (AX), snapshot (interactive DOM), navigate, tabs, observe, act, images, dismissSurface and waitForHumanVerification. All except open require browserSessionId. Inspect and attempt ordinary verification through the page UI before requesting human help; pause after bounded attempts fail or user-owned credentials/OTP/QR/device approval are required. Inspect returned postActionState and actual image content. dismissSurface clicks (0,0) for option popups; use explicit Close/Cancel first for dialogs and verify closureConfirmed. ' + browserCodeDescription,
+            description: 'Browser sessions with open/close, code, state (AX), snapshot (interactive DOM), navigate, tabs, observe, act, images, dismissSurface and waitForHumanVerification. All except open require browserSessionId. Inspect and attempt ordinary verification through the page UI before requesting human help; pause after bounded attempts fail or user-owned credentials/OTP/QR/device approval are required. Inspect returned postActionState and actual image content. dismissSurface verifies closure of an observed surface; dismissToSurfaceId keeps the specified observed ancestor open. ' + browserCodeDescription,
             input: browserInput,
             execute: (value, execution) => {
               switch (value.action) {

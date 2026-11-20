@@ -603,9 +603,7 @@ export async function inspectRenderedPage(imagePath: string) {
   const image = sharp(imagePath, { failOn: 'none' });
   const [metadata, stats] = await Promise.all([image.metadata(), image.stats()]);
   const channels = stats.channels.slice(0, 3);
-  const dynamicRange = channels.length
-    ? Math.max(...channels.map((channel) => channel.max)) - Math.min(...channels.map((channel) => channel.min))
-    : 0;
+  const dynamicRange = Math.max(0, ...channels.map((channel) => channel.max - channel.min));
   const issues: OfficeArtifactIssue[] = [];
   if (!metadata.width || !metadata.height) {
     issues.push({ code: ERROR_CODES.PAGE_IMAGE_EMPTY, message: 'Rendered page has no measurable dimensions.', severity: 'error' });

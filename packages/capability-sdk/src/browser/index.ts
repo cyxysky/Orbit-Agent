@@ -32,19 +32,20 @@ export const browserCodeInputExamples = [
 
 const reason = z.string().trim().min(1).max(300);
 const recoveryReview = z.string().min(1).max(6000).optional().describe('After a browser failure: concise Markdown with observed screenshot state, evidence-based cause (label uncertainty), changed recovery action, verification and prevention rule. Put review here, not in assistant narrative. Only claim images actually received.');
-const stateOptions = {
-  scope: z.enum(['active', 'all']).optional(),
-  frame: z.string().trim().min(1).max(200).optional(),
-  selector: z.string().trim().min(1).max(2000).optional(),
-  query: z.string().trim().min(1).max(300).optional(),
-  cursor: z.string().min(1).max(1000).optional(),
+const stateSearchTerm = z.string().trim().min(1).max(300);
+export const browserStateReadShape = {
+  scope: z.enum(['active', 'surface', 'all']).optional().describe('active reads the current surface or frame. surface requires a live active surface and never reads the background; omit query to enumerate its rendered options. all searches frame bodies.'),
+  frame: z.string().trim().min(1).max(200).optional().describe('Read one exact frame from [frames]. Use main for the main frame.'),
+  selector: z.string().trim().min(1).max(2000).optional().describe('Limit state to a unique element in the selected frame or, with scope=surface, within the active surface.'),
+  query: z.union([stateSearchTerm, z.array(stateSearchTerm).min(1).max(16)]).optional().describe('One literal or an array of literals to find in a single capture. Matches are case-insensitive, merged with their headings and table headers, with coverage.queryMatches in input order for arrays.'),
+  cursor: z.string().min(1).max(1000).optional().describe('Continue the original state capture with nextCursor. For a new query, scope, frame or selector, omit cursor.'),
 };
 
 const readBrowserStateParser = z.object({
   action: z.literal('state'),
   reason,
   recoveryReview,
-  ...stateOptions,
+  ...browserStateReadShape,
   maxOutputChars: z.number().int().min(1_000).max(200_000).optional(),
 }).strict();
 const browserCodeParser = z.object({
@@ -66,7 +67,7 @@ const waitForHumanVerificationParser = z.object({
 // even when their reason describes a code/iframe operation. Runtime parsing
 // below still validates the exact action-specific shape.
 const browserParser = z.object({
-  ...stateOptions,
+  ...browserStateReadShape,
   action: z.enum(['code', 'state', 'waitForHumanVerification']).describe(
     'Required operation. Use code for Playwright interaction. Use state for an active-surface snapshot, or narrow it with scope/frame/selector/query and continue with the returned nextCursor.',
   ),

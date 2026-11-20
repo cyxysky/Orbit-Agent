@@ -148,6 +148,7 @@ export type RuntimeContextInput = {
   system: string; tools: unknown; operationalContext: string; currentTimeLine: string; observations?: ModelMessage[];
   knowledge: RuntimeKnowledgeBlock[]; contextWindowTokens: number; inputBudgetTokens: number;
   browserImagesAllowed?: boolean;
+  sourceRecords?: Record<string, ModelMessage>;
 };
 
 /** Project browser images out without changing archived evidence or user attachments. */
@@ -174,9 +175,52 @@ export function latestBrowserObservationOnly(messages: ModelMessage[]) {
   const current = messages.findLastIndex(message => /^\[(?:Current browser observation|Browser observation)\]/.test(text(message)));
   return messages.filter((message, index) => !automatic(message) || index === current);
 }
+function record(value: unknown): JsonRecord | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : undefined;
+}
+
+function browserStateField(result: unknown) {
+  const data = record(record(result)?.data);
+  if (!data) return undefined;
+  if (typeof data.pageState === 'string') return { data, state: data, pointer: '/data/pageState' };
+  const post = record(data.postActionState);
+  const state = record(post?.data);
+  if (post?.ok === true && state && typeof state.pageState === 'string') {
+    return { data, post, state, pointer: '/data/postActionState/data/pageState' };
+  }
+}
+
+function reuseIdenticalBrowserStates(messages: ModelMessage[], sources?: Record<string, ModelMessage>) {
+  if (!sources) return messages;
+  const seen = new Set<string>();
+  return [...messages].reverse().map(message => {
+    if (message.role !== 'tool') return message;
+    return { ...message, content: message.content.map(part => {
+      if (part.type !== 'tool-result' || part.toolName !== 'browser' || part.output.type !== 'json') return part;
+      const value = record(part.output.value);
+      if (value?.ok !== true || value.contextProjection || typeof value.sourceRef !== 'string') return part;
+      const field = browserStateField(value);
+      if (!field || typeof field.state.pageState !== 'string' || field.state.truncated !== false
+        || record(field.state.coverage)?.partial === true || field.data.actionOutcome === 'skipped') return part;
+      const source = Object.hasOwn(sources, value.sourceRef) ? sources[value.sourceRef] : undefined;
+      const original = source && browserStateField(materialValue(source));
+      if (!original || original.pointer !== field.pointer || original.state.pageState !== field.state.pageState) return part;
+      const key = JSON.stringify([field.pointer, field.state.activePage, field.state.coverage, field.state.pageState]);
+      if (!seen.has(key)) { seen.add(key); return part; }
+      const contextProjection = { ref: value.sourceRef, complete: false, omittedPointers: [field.pointer],
+        reason: 'Identical page state is present in a later receipt.', readWith: contextReadToolName };
+      if (field.state.pageState.length <= JSON.stringify({ contextProjection }).length) return part;
+      const { pageState: _pageState, ...state } = field.state;
+      const data = field.post ? { ...field.data, postActionState: { ...field.post, data: state } } : state;
+      return { ...part, output: { type: 'json' as const, value: JSON.parse(JSON.stringify({ ...value, data, contextProjection })) } };
+    }) };
+  }).reverse();
+}
+
 export function assembleRuntimeContext(input: RuntimeContextInput) {
   const reasoning = projectCompletedTurnReasoning(withoutRuntimePromptCacheMetadata(input.messages));
   const history = projectRepeatedNoActionHistory(reasoning.messages);
+  const historyMessages = reuseIdenticalBrowserStates(history.messages, input.sourceRecords);
   const backgroundBudget = Math.min(12000, Math.floor(input.inputBudgetTokens * 0.12));
   let knowledgeTokens = 0;
   const selected = new Set<number>();
@@ -207,7 +251,7 @@ export function assembleRuntimeContext(input: RuntimeContextInput) {
   const observations = [...(input.observations || [])];
   const compose = () => {
     const reference = referenceContext();
-    const messages = latestBrowserObservationOnly([...history.messages, ...pinned, ...sources(),
+    const messages = latestBrowserObservationOnly([...historyMessages, ...pinned, ...sources(),
       ...(reference ? [{ role: 'user' as const, content: reference }] : []), ...observations]);
     return input.browserImagesAllowed === false ? withoutBrowserImages(messages) : messages;
   };

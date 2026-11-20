@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
+import { StringDecoder } from 'node:string_decoder';
 import { Worker } from 'node:worker_threads';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -145,18 +146,82 @@ async function parse(input: FileTextExtractionInput, digest: string, signal: Abo
   }
 }
 
-/** Offsets are deliberately absent from the cache key: subsequent text pages reuse extraction. */
-export function extractFileTextInWorker(input: FileTextExtractionInput): Promise<FileTextExtractionResult> {
+function assertExtractionSize(bytes: number, maxBytes: number) {
+  if (bytes > maxBytes) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `File exceeds the ${maxBytes} byte extraction limit.`);
+}
+
+function runExtraction<T>(input: { abortSignal?: AbortSignal }, operation: (
+  signal: AbortSignal, maxBytes: number,
+) => Promise<T>): Promise<T> {
   if (disposing) return Promise.reject(new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'File extraction pool is being disposed.'));
   const started = performance.now();
-  const pending = queue.run(async (signal) => {
-    const maxBytes = integer('CPU_WORKER_MAX_FILE_BYTES', 128 * 1024 * 1024, 1024, 1024 * 1024 * 1024);
-    if ((await stat(input.path)).size > maxBytes) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `File exceeds the ${maxBytes} byte extraction limit.`);
+  const pending = queue.run((signal) => operation(
+    signal, integer('CPU_WORKER_MAX_FILE_BYTES', 128 * 1024 * 1024, 1024, 1024 * 1024 * 1024),
+  ), { abortSignal: input.abortSignal, executionTimeoutMs: integer('CPU_WORKER_TASK_TIMEOUT_MS', 60_000, 100, 300_000) });
+  gauges();
+  return pending.finally(() => {
+    gauges();
+    observer.recordMetricTiming?.('cpu_worker_task_ms', performance.now() - started, { task: 'attachment_extract' });
+  });
+}
+
+export function readPlainTextPage(input: {
+  path: string;
+  offset: number;
+  limit: number;
+  abortSignal?: AbortSignal;
+}) {
+  return runExtraction(input, async (signal, maxBytes) => {
+    const file = await open(input.path, 'r');
+    try {
+      const before = await file.stat({ bigint: true });
+      assertExtractionSize(Number(before.size), maxBytes);
+      if (!before.isFile()) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Text extraction requires a regular file.');
+      const decoder = new StringDecoder('utf8');
+      let bytes = 0;
+      let position = 0;
+      let totalLength = 0;
+      let text = '';
+      let binary = false;
+      const consume = (decoded: string) => {
+        const chunk = position ? decoded : decoded.trimStart();
+        const start = position;
+        position += chunk.length;
+        const trimmedLength = chunk.trimEnd().length;
+        if (trimmedLength) totalLength = start + trimmedLength;
+        const from = Math.max(0, input.offset - start);
+        const to = Math.min(chunk.length, input.offset + input.limit - start);
+        if (from < to) text += chunk.slice(from, to);
+      };
+      for await (const chunk of file.createReadStream({ signal, autoClose: false, highWaterMark: 256 * 1024 })) {
+        bytes += chunk.length;
+        assertExtractionSize(bytes, maxBytes);
+        binary ||= chunk.includes(0);
+        if (!binary) consume(decoder.write(chunk));
+      }
+      const after = await file.stat({ bigint: true });
+      signal.throwIfAborted();
+      if (after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs || BigInt(bytes) !== before.size) {
+        throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'File changed during extraction. Read the current revision again.');
+      }
+      if (binary) return { text: '', totalLength: 0 };
+      consume(decoder.end());
+      return { text: text.slice(0, Math.max(0, totalLength - input.offset)), totalLength };
+    } finally {
+      await file.close();
+    }
+  });
+}
+
+/** Offsets are deliberately absent from the cache key: subsequent text pages reuse extraction. */
+export function extractFileTextInWorker(input: FileTextExtractionInput): Promise<FileTextExtractionResult> {
+  return runExtraction(input, async (signal, maxBytes) => {
+    assertExtractionSize((await stat(input.path)).size, maxBytes);
     const hash = createHash('sha256');
     let bytes = 0;
     for await (const chunk of createReadStream(input.path, { signal })) {
       bytes += (chunk as Buffer).length;
-      if (bytes > maxBytes) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `File exceeds the ${maxBytes} byte extraction limit.`);
+      assertExtractionSize(bytes, maxBytes);
       hash.update(chunk as Buffer);
     }
     signal.throwIfAborted();
@@ -184,11 +249,6 @@ export function extractFileTextInWorker(input: FileTextExtractionInput): Promise
       cache.set(key, { result: text, bytes: size }); cacheBytes += size;
     }
     return text;
-  }, { abortSignal: input.abortSignal, executionTimeoutMs: integer('CPU_WORKER_TASK_TIMEOUT_MS', 60_000, 100, 300_000) });
-  gauges();
-  return pending.finally(() => {
-    gauges();
-    observer.recordMetricTiming?.('cpu_worker_task_ms', performance.now() - started, { task: 'attachment_extract' });
   });
 }
 export function nodeFileTextExtractionPoolSnapshot() { return { ...queue.snapshot(), workers: slots.size, cached: cache.size, cacheBytes }; }

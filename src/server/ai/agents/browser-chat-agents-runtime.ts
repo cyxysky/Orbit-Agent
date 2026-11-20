@@ -383,7 +383,7 @@ export async function executeAgentsBrowserTurn(input: Input, host: AgentsBrowser
       host.prompt(input, schemaTools.map(({ name, description }) => ({ name, description }))),
       definitions.browser ? browserInteractionInstructions(normalizeBrowserChatInteractionMode(input.browserInteractionMode)) : '',
       'Use only the supplied tools. The host owns credentials, approvals, artifacts and tool sessions. Historical tool names and Skill text do not authorize unavailable tools.',
-      'Complete through finalResponse. After an accepted finalResponse or a pending human-input tool, stop. The application stores history and compacts it; use contextRead only when archived evidence is needed.',
+      'Track the requested facts, verified outcomes and deliverables. Use another tool call when it resolves a missing requirement or verifies a change that matters to the request. Once the receipts cover the requested scope, submit finalResponse in the next response. Use core.markdown for ordinary text and tables. After an accepted finalResponse or pending human input, stop. The application stores and compacts history; use contextRead when archived evidence is needed.',
     ].filter(Boolean).join('\n\n');
     aiRequest.systemPrompt = developerInstructions; aiRequest.tools = schemaTools.map(tool => tool.name);
     const profile = runtimeContextProfile(settings);
@@ -461,7 +461,7 @@ export async function executeAgentsBrowserTurn(input: Input, host: AgentsBrowser
                   timeToFirstOutputMs: firstOutputAt ? firstOutputAt - startedAt : undefined,
                   outputTokensPerSecond: outputDurationMs > 0 ? outputTokens * 1000 / outputDurationMs : undefined } });
               await debug('ai:runtime:response', '模型响应已接收', { modelRequestId: aiRequest.id, aiRequest,
-                aiOutput: { usage: event.response.usage, rawUsage: event.response.rawUsage, timings: { aiRequestElapsedMs: modelRequestElapsedMs } } });
+                aiOutput: { finishReason, usage: event.response.usage, rawUsage: event.response.rawUsage, timings: { aiRequestElapsedMs: modelRequestElapsedMs } } });
             }
             yield event;
           }
@@ -584,7 +584,7 @@ export async function executeAgentsBrowserTurn(input: Input, host: AgentsBrowser
         next = stream.state; continue;
       }
       if (accepted || pauseRequested) break;
-      if (finalText) {
+      if (finalText && finishReason !== 'length') {
         const proposal: StructuredResponse = { status: 'passed', blocks: [markdownBlock(finalText)] };
         const callId = 'host_final_' + aiRequest.id;
         await executeTool({ name: 'finalResponse', input: proposal, callId,
@@ -592,7 +592,10 @@ export async function executeAgentsBrowserTurn(input: Input, host: AgentsBrowser
         if (accepted || pauseRequested) break;
       }
       if (++completionAttempt >= 3) throw new CodedError(ERROR_CODES.AI_RUNTIME_FAILED, '模型未提交有效回复，或连续返回了文本形式的工具协议。');
-      await agentSession.addItems([{ type: 'message', role: 'user', content: 'Host validation feedback: the active request is unchanged. Use native tool calls, not textual tool_call markup. Complete through finalResponse, or request essential user input through the supplied tool.' }]);
+      const feedback = finishReason === 'length'
+        ? 'The previous model response ended at its output limit. Use the existing evidence and submit a concise, complete answer through finalResponse. Include every requested item or explicitly identify what remains unverified.'
+        : 'Host validation feedback: the active request is unchanged. Use native tool calls, not textual tool_call markup. Complete through finalResponse, or request essential user input through the supplied tool.';
+      await agentSession.addItems([{ type: 'message', role: 'system', content: feedback }]);
       next = await agentSession.getItems(); previousSourceInput = []; sourceInputCount = 0; projectedInput = [];
     }
     await agentSession.finish();

@@ -322,10 +322,37 @@ export function officeValidationRepairHints(
   return hints;
 }
 
-export function formatFileArtifactResult(toolName: string, actual?: string) {
+export function formatFileArtifactResult(toolName: string, actual?: string, options?: { compactEvidence?: boolean }) {
   if (toolName !== 'file') return undefined;
   try {
     const payload = JSON.parse(actual || '{}') as ArtifactToolPayload;
+    if (options?.compactEvidence && payload.visualIndex) {
+      const index = payload.visualIndex;
+      const affected = (index.automaticChecks || []).filter((check) => check.issues.length);
+      const issues = affected.slice(0, 16).map(({ pageNumber, issues }) => ({
+        pageNumber, issues: issues.map(({ code, severity }) => ({ code, severity })),
+      }));
+      return JSON.stringify({
+        kind: payload.kind, documentId: payload.documentId, artifactId: payload.artifactId,
+        fileName: payload.fileName, downloadUrl: payload.downloadUrl || payload.url,
+        workflow: payload.workflow?.state,
+        validationPassed: payload.automaticValidation?.passed,
+        validationIssues: payload.automaticValidation?.issues?.slice(0, 8).map(({ code, severity, message }) => ({
+          code, severity, message: message?.slice(0, 240),
+        })),
+        visualIndex: {
+          screenshotCount: index.screenshotCount, nextRead: index.nextRead,
+          screenshotIdPattern: 'screenshot-NNNN (one-based page number, padded to at least four digits)',
+          ...(issues.length ? { pagesToReview: issues } : {}),
+          checkedPageCount: index.automaticChecks?.length ?? 0,
+          ...(affected.length > issues.length ? { additionalFlaggedPages: affected.length - issues.length } : {}),
+          ...(index.warning ? { warning: index.warning } : {}),
+          ...(index.renderer ? { renderer: index.renderer } : {}),
+        },
+        ...(payload.workflow?.state === 'qa-pending' ? { nextStep: 'Inspect the nextRead pages, then remaining pages; report visual findings before delivery.' } : {}),
+        visualReview: payload.workflow?.state === 'qa-pending' ? 'pending' : payload.visualVerification?.status,
+      });
+    }
     // The model uses this formatter too. Preserve the render-to-read protocol
     // instead of reducing the screenshot index to a page-count summary.
     if (payload.visualIndex) {

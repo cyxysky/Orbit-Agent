@@ -1,9 +1,7 @@
-import { generateHtmlOfficeDocument } from './office/html.ts';
 import path from 'node:path';
 import { stat } from 'node:fs/promises';
 import { fileFormatForExtension, generatedFileExtensions, normalizedFileExtension } from '../formats.ts';
 import type { OfficeCellValue, OfficeDocumentKind } from '../office/types.ts';
-import { generateOfficeJsProgramDocument } from './office/javascript.ts';
 import { generateUnoProgramDocument } from './office/uno.ts';
 import { CodedError, ERROR_CODES } from '../../errors.ts';
 
@@ -113,7 +111,7 @@ export async function generateFileBuffer(input: GeneratedFileInput & {
   const configured = input.generator || 'javascript';
   const generator = configured === 'javascript' && extension !== '.xlsx' ? 'html' : configured;
   const source = input.programPath ? { sourcePath: input.programPath } : { sourceCode: input.program };
-  const generated = generator === 'html' ? await generateHtmlOfficeDocument({ ...source, fileName: path.basename(input.fileName), documentType: input.documentType, assetsPath: input.assetsPath, abortSignal: input.abortSignal }) : generator === 'javascript' ? await generateOfficeJsProgramDocument({
+  const generated = generator === 'html' ? await (await import('./office/html.ts')).generateHtmlOfficeDocument({ ...source, fileName: path.basename(input.fileName), documentType: input.documentType, assetsPath: input.assetsPath, abortSignal: input.abortSignal }) : generator === 'javascript' ? await (await import('./office/javascript.ts')).generateOfficeJsProgramDocument({
     ...source,
     fileName: path.basename(input.fileName),
     documentType: input.documentType,
@@ -154,9 +152,9 @@ export async function generateFileToPaths(input: Pick<GeneratedFileInput, 'docum
   const generator = configured === 'javascript' && extension !== '.xlsx' ? 'html' : configured;
   const source = { sourcePath: input.programPath };
   const generated = generator === 'html'
-    ? await generateHtmlOfficeDocument({ ...source, fileName: path.basename(input.fileName), documentType: input.documentType, assetsPath: input.assetsPath, abortSignal: input.abortSignal, outputPath: input.outputPath, previewPath: input.previewPath, onProgress: input.onProgress })
+    ? await (await import('./office/html.ts')).generateHtmlOfficeDocument({ ...source, fileName: path.basename(input.fileName), documentType: input.documentType, assetsPath: input.assetsPath, abortSignal: input.abortSignal, outputPath: input.outputPath, previewPath: input.previewPath, onProgress: input.onProgress })
     : generator === 'javascript'
-    ? await generateOfficeJsProgramDocument({
+    ? await (await import('./office/javascript.ts')).generateOfficeJsProgramDocument({
         ...source,
         fileName: path.basename(input.fileName),
         documentType: input.documentType,

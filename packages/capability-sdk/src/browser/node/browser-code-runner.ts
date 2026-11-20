@@ -75,6 +75,7 @@ export type BrowserCodeRunResult = {
   /** Explicit outputs written before a failed cell; never a completion receipt. */
   partialResults?: unknown;
   error?: string;
+  actionFailure?: unknown;
   diagnostics?: unknown;
   elapsedMs: number;
   logs: BrowserCodeExecutionLog[];
@@ -407,7 +408,7 @@ type PendingExecution = {
 const maxDiagnosticChars = 4_000;
 const defaultBrowserCodeKernelReadyTimeoutMs = 10_000;
 const defaultBrowserCodeExecutionTimeoutMs = 90_000;
-export const BROWSER_CODE_KERNEL_RUNTIME_REVISION = 62;
+export const BROWSER_CODE_KERNEL_RUNTIME_REVISION = 65;
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number) {
   const parsed = typeof value === 'number' ? value : Number(value);
@@ -798,14 +799,17 @@ function browserCodeKernelMain() {
     page: import('patchright').Page,
     point: { x: number; y: number } | undefined,
     kind = 'move',
+    waitForMovement = true,
   ) => {
     if (!activeExecution || !point || page.isClosed()) return;
-    await page.evaluate(({ x, y, pointerKind }) => {
+    await page.evaluate(({ x, y, pointerKind, waitForMovement }) => {
       const browserWindow = window as Window & {
         __aiMoveMouseCursor?: (cursorX: number, cursorY: number, options?: { kind?: string }) => Promise<void>;
       };
-      return browserWindow.__aiMoveMouseCursor?.(x, y, { kind: pointerKind });
-    }, { x: point.x, y: point.y, pointerKind: kind }).catch(() => undefined);
+      const movement = browserWindow.__aiMoveMouseCursor?.(x, y, { kind: pointerKind });
+      if (waitForMovement) return movement;
+      void movement?.catch(() => undefined);
+    }, { x: point.x, y: point.y, pointerKind: kind, waitForMovement }).catch(() => undefined);
   };
 
   const locatorFrame = (locator: object) => (
@@ -1134,12 +1138,17 @@ function browserCodeKernelMain() {
     if (before) {
       const beforeIds = new Set(before.surfaces.map((surface) => surface.id));
       const afterIds = new Set(after.surfaces.map((surface) => surface.id));
+      const beforeId = before.activeSurface?.id;
+      const afterId = after.activeSurface?.id;
+      const openedIds = [...afterIds].filter((id) => !beforeIds.has(id));
+      const closedIds = [...beforeIds].filter((id) => !afterIds.has(id));
+      if (beforeId === afterId && !openedIds.length && !closedIds.length) return;
       activeExecution.surfaceTransitions.push({
         action,
-        ...(before.activeSurface?.id ? { beforeId: before.activeSurface.id } : {}),
-        ...(after.activeSurface?.id ? { afterId: after.activeSurface.id } : {}),
-        openedIds: [...afterIds].filter((id) => !beforeIds.has(id)),
-        closedIds: [...beforeIds].filter((id) => !afterIds.has(id)),
+        beforeId,
+        afterId,
+        openedIds,
+        closedIds,
       });
       if (activeExecution.surfaceTransitions.length > 20) activeExecution.surfaceTransitions.shift();
     }
@@ -1280,10 +1289,10 @@ function browserCodeKernelMain() {
       };
     }, { terms }), browserCodeSnapshotFallbackTimeoutMs, 'zero-match candidate diagnostics');
     if (!snapshotResult.ok) {
-      return ` ZERO_MATCH_DIAGNOSTICS ${JSON.stringify({
+      return {
         selector,
         diagnosticError: snapshotResult.error,
-      })}`;
+      };
     }
     const uidByLocalRef = new Map<string, string>();
     for (const binding of activeExecution?.uidBindings.values() || []) {
@@ -1310,13 +1319,13 @@ function browserCodeKernelMain() {
         ? { ...candidate, accessibility: accessible.value.slice(0, 500) }
         : candidate;
     }));
-    return ` ZERO_MATCH_DIAGNOSTICS ${JSON.stringify({
+    return {
       selector,
       epoch: snapshotResult.value.epoch,
       activeSurfaceId: snapshotResult.value.activeSurfaceId,
       ...(staleUid ? { staleUid } : {}),
-      candidates: enrichedCandidates,
-    }).slice(0, 3_500)}`;
+      candidates: enrichedCandidates.slice(0, 5),
+    };
   };
 
   const ownerDisabled = (element: Element) => {
@@ -1342,6 +1351,7 @@ function browserCodeKernelMain() {
   const resolveActionableLocator = async (
     locator: object,
     action: string,
+    deadline = Date.now() + browserCodeActionTimeoutMs,
   ) => {
     if (
       !locator
@@ -1373,7 +1383,9 @@ function browserCodeKernelMain() {
         assertOwnerEnabled(await rootFrame.locator(selector.slice(0, index)).evaluate(ownerDisabled));
       }
     }
-    if (String(Reflect.get(originalCandidate, '_selector') || '').includes(browserCodeUidAttribute)) {
+    const uidSelector = String(Reflect.get(originalCandidate, '_selector') || '').includes(browserCodeUidAttribute);
+    const assertCurrentUid = async () => {
+      if (!uidSelector) return;
       const bindings = activeExecution?.uidBindings;
       const states = await originalCandidate.evaluateAll(elements => elements.map(element => ({
         tokens: (element.getAttribute('data-ai-browser-code-uid') || '').split(/\s+/),
@@ -1382,58 +1394,86 @@ function browserCodeKernelMain() {
       if (!states.length || states.some(state => ![...(bindings?.values() || [])].some(binding => state.tokens.includes(binding.token) && binding.boundEpoch === state.epoch))) {
         throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'STALE_DOM_EVIDENCE: the UID observation changed. Read current DOM or resolve a semantic locator before acting.');
       }
-    }
+    };
+    await assertCurrentUid();
     const skipVisibleFilter = action.toLowerCase() === 'setinputfiles';
     const candidateSet = skipVisibleFilter
       ? originalCandidate
       : originalCandidate.filter({ visible: true });
-    // The animation query already resolves the visible candidates. Return its
-    // cardinality instead of issuing a separate Locator.count(): Patchright
-    // enumerates remote DOM handles for count(), even for an nth() locator.
-    // Keep the later actionability query live after animations or a rerender.
-    const waitForTargetRendering = () => settleKernelTask(candidateSet.evaluateAll(async elements => {
-      const animations = new Set<Animation>();
-      for (const element of elements) {
-        let current: Element | null = element;
-        while (current) {
-          for (const animation of current.getAnimations()) {
-            if (animation.playState === 'running'
-              && Number.isFinite(animation.effect?.getComputedTiming().endTime)) animations.add(animation);
+    const inspectCandidates = (waitForAnimations: boolean) => candidateSet.evaluateAll(async (elements, options) => {
+      if (options.waitForAnimations) {
+        if (!elements.length) return { status: 'no-target' } as const;
+        const animations = new Set<Animation>();
+        for (const element of elements) {
+          let current: Element | null = element;
+          while (current) {
+            for (const animation of current.getAnimations()) {
+              if (animation.playState === 'running'
+                && Number.isFinite(animation.effect?.getComputedTiming().endTime)) animations.add(animation);
+            }
+            current = current.parentElement || (current.getRootNode() as ShadowRoot).host || null;
           }
-          current = current.parentElement || (current.getRootNode() as ShadowRoot).host || null;
+        }
+        if (animations.size) {
+          await Promise.all([...animations].map(animation => animation.finished.catch(() => undefined)));
+          return { status: 'settled' } as const;
         }
       }
-      await Promise.all([...animations].map(animation => animation.finished.catch(() => undefined)));
-      return elements.length;
-    }), browserCodeActionTimeoutMs, 'target rendering animations');
-    const rendering = await waitForTargetRendering();
-    if (rendering.ok && rendering.value === 0) {
+      const runtime = (window as Window & { __aiDomRuntime?: { actionability?: (
+        element: Element, options?: { action?: string },
+      ) => { ok: boolean; reason: string; descriptor: string; coveredBy?: string;
+         coveredBySurfaceId?: string; activeSurfaceId?: string; failureKind?: 'occluded'; preserveScroll?: boolean;
+         transientBlocker?: boolean } } }).__aiDomRuntime;
+      if (!runtime?.actionability) return { status: 'missing-runtime' } as const;
+      return {
+        status: 'inspected',
+        results: elements.map(element => runtime.actionability!(element, { action: options.action })),
+      } as const;
+    }, { action, waitForAnimations });
+    const inspectRenderedCandidates = () => settleKernelTask(
+      inspectCandidates(true), Math.max(1, deadline - Date.now()), 'target rendering and actionability',
+    );
+    let inspection = await inspectRenderedCandidates();
+    if (inspection.ok && inspection.value.status === 'no-target') {
       // A dependent menu or field may mount after the previous action returns.
       // Preserve bounded native waiting without sending input, then sample the
       // newly mounted target's animations before checking actionability.
       try {
         await candidateSet.first().waitFor({
           state: skipVisibleFilter ? 'attached' : 'visible',
-          timeout: browserCodeActionTimeoutMs,
+          timeout: Math.max(1, deadline - Date.now()),
         });
       } catch (error) {
         if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error;
       }
-      await waitForTargetRendering();
+      inspection = await inspectRenderedCandidates();
     }
-    const inspected = await candidateSet.evaluateAll((elements, operation) => {
-      const runtime = (window as Window & { __aiDomRuntime?: { actionability?: (
-        element: Element, options?: { action?: string },
-      ) => { ok: boolean; reason: string; descriptor: string; coveredBy?: string;
-        coveredBySurfaceId?: string; activeSurfaceId?: string; failureKind?: 'occluded'; preserveScroll?: boolean } } }).__aiDomRuntime;
-      // This callback runs in the page and cannot access Node imports.
-      if (!runtime?.actionability) return undefined;
-      return elements.map(element => runtime.actionability!(element, { action: operation }));
-    }, action);
-    if (!inspected) {
+    const inspected = inspection.ok && inspection.value.status !== 'settled' && inspection.value.status !== 'no-target'
+      ? inspection.value
+      : await inspectCandidates(false);
+    if (inspected.status !== 'inspected') {
       throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'BROWSER_INPUT_PREFLIGHT_FAILED: actionability runtime is not ready; refresh state before input.');
     }
-    let results = inspected;
+    let results = inspected.results;
+    if (targetPage && results.length === 1 && results[0].transientBlocker && Date.now() < deadline) {
+      let navigated = false;
+      const onNavigate = () => { navigated = true; };
+      targetPage.on('framenavigated', onNavigate);
+      try {
+        while (results.length <= 1 && (results.length === 0 || results[0].transientBlocker) && Date.now() < deadline) {
+          await new Promise<void>(resolve => setTimeout(resolve, Math.min(75, Math.max(1, deadline - Date.now()))));
+          const refreshed = await inspectCandidates(false);
+          if (navigated) throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'Page navigated while waiting for a loading overlay. No input was sent; read the current page.');
+          if (refreshed.status !== 'inspected') {
+            throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'Target document changed while waiting for a loading overlay. No input was sent.');
+          }
+          results = refreshed.results;
+        }
+        await assertCurrentUid();
+      } finally {
+        targetPage.off('framenavigated', onNavigate);
+      }
+    }
     const normalizedAction = action.toLowerCase();
     const trialMethod = normalizedAction === 'setchecked'
       || normalizedAction === 'dragto'
@@ -1543,18 +1583,21 @@ function browserCodeKernelMain() {
           const scrolling = document.scrollingElement;
           return {
             ancestors,
+            isTopDocument: window === window.top,
             documentLeft: scrolling?.scrollLeft || window.scrollX,
             documentTop: scrolling?.scrollTop || window.scrollY,
           };
         }).catch(() => undefined);
         const topPage = locatorRootFrame?.page();
-        const topPageScrollState = await topPage?.evaluate(() => {
-          const scrolling = document.scrollingElement;
-          return {
-            left: scrolling?.scrollLeft || window.scrollX,
-            top: scrolling?.scrollTop || window.scrollY,
-          };
-        }).catch(() => undefined);
+        const topPageScrollState = scrollState?.isTopDocument
+          ? { left: scrollState.documentLeft, top: scrollState.documentTop }
+          : await topPage?.evaluate(() => {
+            const scrolling = document.scrollingElement;
+            return {
+              left: scrolling?.scrollLeft || window.scrollX,
+              top: scrolling?.scrollTop || window.scrollY,
+            };
+          }).catch(() => undefined);
         const restoreScrollState = async () => {
           if (scrollState) {
             await trialCandidate.evaluate((element, state) => {
@@ -1583,9 +1626,8 @@ function browserCodeKernelMain() {
           await Reflect.apply(nativeTrialAction, trialCandidate, [{
             // A small sticky header can be cleared by native scrolling/retries.
             // Keep short trials for ambiguous matches and viewport blockers.
-            timeout: result.preserveScroll || results.length > 1
-              ? browserCodePointerLookupTimeoutMs
-              : browserCodeActionTimeoutMs,
+            timeout: Math.max(1, Math.min(deadline - Date.now(), result.preserveScroll || results.length > 1
+              ? browserCodePointerLookupTimeoutMs : browserCodeActionTimeoutMs)),
             trial: true,
           }]);
           if (result.preserveScroll) await restoreScrollState();
@@ -1596,17 +1638,17 @@ function browserCodeKernelMain() {
               ? `Playwright ${trialMethod} trial passed`
               : `${result.reason}; Playwright ${trialMethod} trial passed and is authoritative`,
             coveredBy: undefined,
+            coveredBySurfaceId: undefined,
           });
         } catch (error) {
           await restoreScrollState();
           const detail = (error instanceof Error ? error.message : String(error))
             .replace(/\u001b\[[0-9;]*m/g, '')
-            .replace(/\s+/g, ' ')
-            .slice(0, 600);
+            .split(/\r?\n/, 1)[0].trim().slice(0, 220);
           trialResults.push({
             ...result,
             ok: false,
-            reason: `${result.ok ? '' : `${result.reason}; `}Playwright ${trialMethod} trial failed: ${detail}`,
+            reason: result.ok ? `Playwright ${trialMethod} trial failed: ${detail}` : result.reason,
           });
         }
       }
@@ -1621,25 +1663,18 @@ function browserCodeKernelMain() {
       const originalCount = await originalCandidate.count();
       const zeroMatchDiagnostics = originalCount === 0
         ? await zeroMatchCandidateDiagnostics(originalCandidate)
-        : '';
-      const visibilityStage = skipVisibleFilter
-        ? `${results.length} candidates entered the file-input exception path`
-        : `${results.length} passed automatic visible filtering`;
-      const diagnostics = results
-        .map((result, index) => ({ index, result }))
-        .slice(0, 12)
-        .map(({ index, result }) => (
-          `#${index + 1} ${result.descriptor}: ${result.ok ? 'actionable' : result.reason}`
-          + (result.coveredBy ? `; covered by ${result.coveredBy}` : '')
-          + (result.coveredBySurfaceId ? `; coveredBySurfaceId=${result.coveredBySurfaceId}` : '')
-          + (result.activeSurfaceId ? `; activeSurfaceId=${result.activeSurfaceId}` : '')
-        )).join(' | ');
-      throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED,
-        `ACTIONABILITY_FAILED: ${action} matched ${originalCount} elements; ${visibilityStage}; `
-        + `${actionableIndices.length} passed full actionability. Exactly one candidate must pass both stages.`
-        + (diagnostics ? ` ${diagnostics}` : '')
-        + zeroMatchDiagnostics,
-      );
+        : undefined;
+      const blocked = results.find(result => result.coveredBy);
+      const reason = results.length === 1 ? results[0].reason
+        : originalCount === 0 ? 'no matching element'
+        : results.length === 0 ? 'no visible matching element'
+        : 'expected one actionable element';
+      throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `ACTIONABILITY_FAILED: ${action}: ${reason}`, { cause: {
+        action, inputSent: false, matched: originalCount, candidates: results.length, actionable: actionableIndices.length,
+        blocker: blocked?.coveredBy, blockerSurfaceId: blocked?.coveredBySurfaceId, activeSurfaceId: blocked?.activeSurfaceId,
+        ...(zeroMatchDiagnostics ? { nearby: zeroMatchDiagnostics } : {}),
+        ...(results.length > 1 ? { details: results.slice(0, 5).map(({ descriptor, reason }) => ({ descriptor, reason })) } : {}),
+      } });
     }
     return candidateSet.nth(actionableIndices[0]);
   };
@@ -2046,24 +2081,30 @@ function browserCodeKernelMain() {
           configurable: true,
           value: async function pointerVisualizedLocatorAction(this: object, ...args: unknown[]) {
             const forced = args.some((arg) => arg && typeof arg === 'object' && Reflect.get(arg, 'force') === true);
-            const normalizedArgs = actionArgsWithMinimumTimeout(
-              args,
-              name === 'dragTo' || name === 'setChecked' ? 1 : 0,
-            );
+            const optionsIndex = name === 'dragTo' || name === 'setChecked' ? 1 : 0;
+            const actionOptions = args[optionsIndex] as { timeout?: number } | undefined;
+            const timeout = actionOptions?.timeout;
+            const deadline = Date.now() + (typeof timeout === 'number' && timeout > 0 && Number.isFinite(timeout)
+              ? timeout : browserCodeActionTimeoutMs);
             const targetPage = locatorPage(this);
             let actionableLocator = this as import('patchright').Locator;
-            const executionArgs = [...normalizedArgs];
+            const executionArgs = [...args];
             if (targetPage && activeExecution) {
               actionableLocator = forced
                 ? this as import('patchright').Locator
-                : await resolveActionableLocator(this, name);
-              if (name === 'dragTo' && normalizedArgs[0] && typeof normalizedArgs[0] === 'object') {
+                : await resolveActionableLocator(this, name, deadline);
+              if (name === 'dragTo' && args[0] && typeof args[0] === 'object') {
                 executionArgs[0] = forced
-                  ? normalizedArgs[0]
-                  : await resolveActionableLocator(normalizedArgs[0], name);
+                  ? args[0]
+                  : await resolveActionableLocator(args[0], name, deadline);
               }
+              if (!forced && Date.now() >= deadline) {
+                throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED,
+                  `ACTIONABILITY_FAILED: ${name}: timed out before input`, { cause: { action: name, inputSent: false } });
+              }
+              if (!forced && timeout !== 0) executionArgs[optionsIndex] = { ...actionOptions, timeout: Math.max(1, deadline - Date.now()) };
               if (changesState) await prepareStateChangingAction(targetPage, `locator.${name}`);
-              await moveVisibleAiPointer(targetPage, await locatorCenter(actionableLocator), kind);
+              await moveVisibleAiPointer(targetPage, await locatorCenter(actionableLocator), kind, name === 'dragTo');
               if (name === 'dragTo' && executionArgs[0] && typeof executionArgs[0] === 'object') {
                 await moveVisibleAiPointer(targetPage, await locatorCenter(executionArgs[0]), 'move');
               }
@@ -2209,6 +2250,7 @@ function browserCodeKernelMain() {
                   page,
                   await locatorCenter(locator),
                   index === orderedTargets.length - 1 ? kind : 'move',
+                  name === 'dragAndDrop',
                 );
               }
             }
@@ -3094,8 +3136,9 @@ function browserCodeKernelMain() {
       await publishPendingCoordinateClickEvidence();
       const diagnosticPage = selectedRuntimePage && !selectedRuntimePage.isClosed() ? selectedRuntimePage : page;
       const errorMessage = error instanceof Error ? error.message : String(error);
+      const actionFailure = error instanceof CodedError && errorMessage.startsWith('ACTIONABILITY_FAILED:') ? error.cause : undefined;
       const pageUnavailable = /page crashed|target crashed|target page, context or browser has been closed|browser has been closed/i.test(errorMessage);
-      const diagnosticRead = await settleKernelTask((async () => {
+      const diagnosticRead = actionFailure ? undefined : await settleKernelTask((async () => {
         if (pageUnavailable) return { unavailable: errorMessage,
           note: 'The renderer or browser target is unavailable. Open a new about:blank tab with browser action=tabs, tabOperation=open, or explicitly navigate to a known URL. Read fresh state before continuing. Do not replay the failed cell or treat an unavailable snapshot as an empty page.' };
         if (errorMessage.startsWith('UNSUPPORTED_DOCUMENT:')) return { unavailable: errorMessage };
@@ -3162,7 +3205,8 @@ function browserCodeKernelMain() {
         ok: false,
         error: errorMessage,
         ...(activeExecution.outputs.length ? { partialResults: jsonSafe(activeExecution.outputs, input.maxOutputChars) } : {}),
-        diagnostics: diagnosticRead.ok ? diagnosticRead.value : { unavailable: diagnosticRead.error },
+        ...(actionFailure ? { actionFailure } : {}),
+        ...(diagnosticRead ? { diagnostics: diagnosticRead.ok ? diagnosticRead.value : { unavailable: diagnosticRead.error } } : {}),
         selectedTargetId: selectedRuntimePage && !selectedRuntimePage.isClosed()
           ? await targetIdForPage(selectedRuntimePage).catch(() => undefined) : undefined,
         ownedTargetIds: cdpScope?.targetIds(),
@@ -3710,6 +3754,7 @@ export class BrowserCodeKernel {
         ok: false,
         error: typeof record.error === 'string' ? record.error : 'browserCode execution failed.',
         partialResults: record.partialResults,
+        actionFailure: record.actionFailure,
         diagnostics: record.diagnostics,
         selectedTargetId: typeof record.selectedTargetId === 'string' ? record.selectedTargetId : undefined,
         ownedTargetIds: Array.isArray(record.ownedTargetIds) ? record.ownedTargetIds.filter((id): id is string => typeof id === 'string') : undefined,

@@ -2524,6 +2524,7 @@ export function installAiBrowserPageRuntime(runtimeVersion: number) {
                 ? 'panel'
                 : 'overlay';
       const likelyOverlay = modal
+        || role === 'dialog' || role === 'alertdialog'
         || popover
         || (controlled && !edgeChrome)
         || (['menu', 'listbox', 'tree'].includes(role)
@@ -2777,6 +2778,14 @@ export function installAiBrowserPageRuntime(runtimeVersion: number) {
         ...(activeSurfaceId ? { activeSurfaceId } : {}),
       };
     };
+    const isLoadingBlocker = (blocker: Element) => {
+      for (let node: Element | undefined = blocker; node; node = flatParentElement(node)) {
+        if (node.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) return false;
+      }
+      return blocker.matches('[aria-busy="true"], [role="progressbar"], progress')
+        || Boolean(blocker.querySelector('[aria-busy="true"], [role="progressbar"], progress'))
+        || /(?:^|[\s_-])(?:loading|spinner|busy)(?:$|[\s_-])/i.test(`${blocker.id} ${blocker.getAttribute('class') || ''}`);
+    };
     if (action && !/^(screenshot|ariaSnapshot|innerText|textContent|getAttribute|inputValue|count)$/.test(action)) {
       rememberSurfaceSource(element);
     }
@@ -2835,6 +2844,7 @@ export function installAiBrowserPageRuntime(runtimeVersion: number) {
             failureKind: 'occluded' as const,
             coveredBy: descriptor(currentViewportBlocker),
             ...surfaceFailureContext(currentViewportBlocker),
+            transientBlocker: isLoadingBlocker(currentViewportBlocker),
             preserveScroll: true,
           };
         }
@@ -2859,7 +2869,7 @@ export function installAiBrowserPageRuntime(runtimeVersion: number) {
             failureKind: 'occluded' as const,
             ...(coveredBy ? { coveredBy: descriptor(coveredBy) } : {}),
             ...surfaceFailureContext(blockingLayer || coveredBy),
-            ...(blockingLayer ? { preserveScroll: true } : {}),
+            ...(blockingLayer ? { preserveScroll: true, transientBlocker: isLoadingBlocker(blockingLayer) } : {}),
           };
         }
       }

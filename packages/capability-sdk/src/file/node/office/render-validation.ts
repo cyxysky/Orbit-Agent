@@ -1,7 +1,7 @@
 import { getErrorCode } from "../../../errors.ts";
 import { constants } from 'node:fs';
 import { access, readFile } from 'node:fs/promises';
-import { inspectPdfDocument } from '../pdf.ts';
+import { inspectPdfDocument, preparePdfEngine } from '../pdf.ts';
 import type { OfficeArtifactIssue } from './validation.ts';
 import { ERROR_CODES } from '../../../errors.ts';
 
@@ -17,6 +17,10 @@ export type OfficeRendererResult = {
 
 async function pdfSummary(pdfPath: string) {
   return inspectPdfDocument(await readFile(pdfPath));
+}
+
+export function prepareOfficeRendererValidation() {
+  return preparePdfEngine();
 }
 
 /** Validate the PDF produced by the same LibreOffice runtime used by UNO. */

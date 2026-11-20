@@ -6,3 +6,4 @@ export function withPdfDocument<T>(data: Uint8Array, operation: (document: PDFDo
 export function iteratePdfText(document: PDFDocumentProxy, options?: PdfTextOptions): AsyncGenerator<{ pageNumber: number; text: string }>;
 export function inspectPdfDocument(data: Uint8Array, options?: PdfDocumentOptions): Promise<{ pages: number; textCharacters: number }>;
 export function renderPdfPage(document: PDFDocumentProxy, pageNumber: number, options?: { width?: number; maxPixels?: number; signal?: AbortSignal }): Promise<{ data: Uint8Array; width: number; height: number }>;
+export function preparePdfEngine(): Promise<void>;

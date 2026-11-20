@@ -448,8 +448,28 @@ for one-based PDF text pages, or `section` for an exact, unique DOCX heading.
 selected content. A range requires a sheet name for multi-sheet workbooks and is
 limited to 100,000 cells; ambiguous headings return an error instead of choosing one.
 
-Text extraction caches results by SHA-256, parser version and content selection.
-Changing only offset/limit reuses the extraction. Worker slots remain warm for
+`list` returns draft summaries and source asset metadata without copying or
+preparing assets. Use `availableAssets[].assetName` when authoring; the SDK
+prepares and verifies the named assets when the document workflow uses them.
+Each draft mounts its own asset snapshot. Published revisions of that same draft
+are excluded; other drafts can still use those files. Unchanged rendering reuses
+the candidate after verifying both its bytes and the current input assets.
+Generated Office documents reuse a persistent LibreOffice host for PDF previews
+when PyUNO is available; an explicitly configured conversion runtime keeps its
+own conversion path.
+The SDK-owned headless LibreOffice process uses CPU spreadsheet calculation
+by default to avoid a blocking OpenCL driver probe before UNO becomes available.
+LibreOffice's explicit `SC_FORCE_CALCULATION=opencl` override remains available
+for deployments that require GPU calculation.
+The same process disables LibreOffice crash dumps by default to avoid a
+synchronous proxy/DNS lookup at startup. Set `CRASH_DUMP_ENABLE=1` before
+starting the SDK host when native crash dumps are needed. This does not change
+the desktop LibreOffice profile or the SDK's operation error reporting.
+
+Plain-text content reads scan UTF-8 once to compute the total character count
+and retain only the requested page. Other formats cache extraction results by
+SHA-256, parser version and content selection; changing only offset/limit
+reuses that extraction. Worker slots remain warm for
 `CPU_WORKER_IDLE_TIMEOUT_MS` (default 30 seconds). Limits are configurable through
 `CPU_WORKER_COUNT`, `CPU_WORKER_MAX_QUEUED`, `CPU_WORKER_QUEUE_TIMEOUT_MS`,
 `CPU_WORKER_TASK_TIMEOUT_MS`, `CPU_WORKER_MAX_FILE_BYTES`, `CPU_WORKER_MAX_HEAP_MB`

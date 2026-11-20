@@ -4,9 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { resolveLibreOfficeExecutable } from '../libreoffice.ts';
 import { resolveUnoProgramWorker } from './uno.ts';
-import { resolveOfficeJsProgramWorker } from './javascript.ts';
-import { htmlOfficeRuntimeSource } from './html.ts';
-import { chromium } from 'patchright';
 import { managedChromiumOptions } from '../../../runtime.ts';
 import type { OfficeDocumentDraft } from '../../office/types.ts';
 
@@ -62,11 +59,13 @@ export async function officeRenderEnvironmentFingerprint() {
 
 export async function officeGenerationRuntimeFingerprint(generator: OfficeDocumentDraft['generator'] = 'uno') {
   if (generator === 'html') {
+    const [{ htmlOfficeRuntimeSource }, { chromium }] = await Promise.all([import('./html.ts'), import('patchright')]);
     const sources = htmlOfficeRuntimeSource();
     return createHash('sha256').update(JSON.stringify({ sources, chromium: await fileStamp(managedChromiumOptions().executablePath || chromium.executablePath()), environment: await officeRenderEnvironmentFingerprint() })).digest('hex');
   }
   const [environment, worker] = await Promise.all([
-    officeRenderEnvironmentFingerprint(), generator === 'javascript' ? resolveOfficeJsProgramWorker() : resolveUnoProgramWorker(),
+    officeRenderEnvironmentFingerprint(),
+    generator === 'javascript' ? import('./javascript.ts').then(({ resolveOfficeJsProgramWorker }) => resolveOfficeJsProgramWorker()) : resolveUnoProgramWorker(),
   ]);
   return createHash('sha256').update(environment)
     .update(worker ? await readFile(worker) : 'no-uno-worker').digest('hex');

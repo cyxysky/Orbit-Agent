@@ -9,7 +9,6 @@ import { CapabilityTaskQueue } from '../../../index.ts';
 import { assertHtmlOfficeSource } from '../../office/html.ts';
 import type { OfficeDocumentKind } from '../../office/types.ts';
 import { collectHtmlDocument, serializeHtmlAsset, inspectHtmlPrintLayout, type HtmlBlock, type HtmlDocumentModel } from './html-dom.ts';
-import { convertOfficeFileToPath } from '../libreoffice.ts';
 import { CodedError, ERROR_CODES } from '../../../errors.ts';
 
 
@@ -252,7 +251,11 @@ export async function generateHtmlOfficeDocument(input: {
           await writeFile(outputPath, await Packer.toBuffer(doc), { signal: abortSignal });
         } else await writeSlides(model, assets).writeFile({ fileName: outputPath });
         await input.onProgress?.({ phase: 'reopen', message: 'Reopening the generated Office file for preview' });
-        if (!await convertOfficeFileToPath({ absolutePath: outputPath, sourceExtension: extension, targetExtension: '.pdf', targetPath: previewPath, abortSignal })) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'LibreOffice is required to reopen and preview HTML-generated Office files.');
+        const { exportGeneratedOfficePreview } = await import('./uno.ts');
+        if (!await exportGeneratedOfficePreview({ absolutePath: outputPath, extension, previewPath,
+          documentType: input.documentType, abortSignal, onProgress: input.onProgress })) {
+          throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'LibreOffice is required to reopen and preview HTML-generated Office files.');
+        }
       }
       abortSignal.throwIfAborted();
       return { buffer: input.outputPath ? undefined : await readFile(outputPath), outputPath,

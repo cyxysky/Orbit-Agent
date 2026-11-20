@@ -65,7 +65,6 @@ function separateRuntimeSkillReceipts(messages: ModelMessage[], protectedToolCal
 /** Owns compaction and persistence; the assembler remains a deterministic projection. */
 export async function prepareRuntimeContext(input: RuntimeContextInput & {
   continuationSummary: string; compressionTriggerTokens: number; compressionTargetTokens: number;
-  sourceRecords?: Record<string, ModelMessage>;
   generateSummary: ContextSummaryGenerator;
   onSummaryRetry?: (retry: ContextSummaryRetry) => void | Promise<void>;
   failedCompactions?: Map<string, ContextSummaryError>;

@@ -2,7 +2,8 @@ import { getErrorCode } from "../../../errors.ts";
 import { javascriptDiagnosticCode } from "../../../errors.ts";
 import { assertHtmlOfficeSource } from '../../office/html.ts';
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type ts from 'typescript';
@@ -125,6 +126,8 @@ async function javascriptDiagnostics(source: string): Promise<OfficeProgramDiagn
   return diagnostics;
 }
 
+const cleanPythonAnalysis = new Set<string>();
+
 async function pythonDiagnostics(source: string): Promise<OfficeProgramDiagnostic[]> {
   const executable = await resolveLibreOfficePythonExecutable();
   if (!executable) return [{
@@ -133,6 +136,15 @@ async function pythonDiagnostics(source: string): Promise<OfficeProgramDiagnosti
     severity: 'warning',
   }];
   const workerPath = await resolveUnoProgramWorker();
+  let cacheKey: string | undefined;
+  if (workerPath) {
+    const [workerSource, python] = await Promise.all([readFile(workerPath), stat(executable, { bigint: true })]).catch(() => []);
+    if (workerSource && python) {
+      cacheKey = createHash('sha256').update(JSON.stringify([executable, String(python.mtimeNs), String(python.ctimeNs), String(python.size), source]))
+        .update(workerSource).digest('hex');
+      if (cleanPythonAnalysis.has(cacheKey)) return [];
+    }
+  }
   const directory = await mkdtemp(path.join(os.tmpdir(), 'webpilot-office-ast-'));
   const sourcePath = path.join(directory, 'draft.py');
   const analysisPath = path.join(directory, 'analyze.py');
@@ -714,7 +726,12 @@ async function pythonDiagnostics(source: string): Promise<OfficeProgramDiagnosti
         else resolve(stdout);
       });
     });
-    return JSON.parse(output.trim() || '[]') as OfficeProgramDiagnostic[];
+    const diagnostics = JSON.parse(output.trim() || '[]') as OfficeProgramDiagnostic[];
+    if (cacheKey && output.trim() === '[]') {
+      if (cleanPythonAnalysis.size >= 128) cleanPythonAnalysis.delete(cleanPythonAnalysis.values().next().value!);
+      cleanPythonAnalysis.add(cacheKey);
+    }
+    return diagnostics;
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

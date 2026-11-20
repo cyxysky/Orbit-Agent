@@ -27,6 +27,11 @@ export function createFileVisualIndex(input: {
     const pageNumber = offset + index + 1;
     return { screenshotId: fileVisualScreenshotId(pageNumber), pageNumber };
   });
+  const affected = new Set(input.preview.automaticChecks?.filter((check) => check.issues.length).map((check) => check.pageNumber));
+  const reviewBatch = input.complete
+    ? [...screenshots.filter((entry) => affected.has(entry.pageNumber)), ...screenshots.filter((entry) => !affected.has(entry.pageNumber))].slice(0, 8)
+      .sort((left, right) => left.pageNumber - right.pageNumber)
+    : screenshots.slice(0, 8);
   return {
     kind: 'file-visual-index' as const,
     artifactId: input.artifactId,
@@ -38,12 +43,12 @@ export function createFileVisualIndex(input: {
     nextRead: screenshots.length ? {
       action: 'visualRead' as const,
       artifactId: input.artifactId,
-      screenshotIds: screenshots.slice(0, 8).map((screenshot) => screenshot.screenshotId),
+      screenshotIds: reviewBatch.map((screenshot) => screenshot.screenshotId),
     } : null,
     renderer: input.preview.renderer,
     warning: input.preview.warning,
     automaticChecks: input.preview.automaticChecks || [],
     automaticCheckScope: 'render-integrity-only: dimensions and near-blank detection; this is not a visual-quality verdict',
-    instruction: 'Use nextRead to inspect the first batch directly; do not repeat visualIndex for screenshots already listed here. Continue visualRead in batches of one to eight listed screenshotIds. Use visualIndex with nextOffset only for additional index entries. This index is not evidence that the model has viewed or reviewed the pages.',
+    instruction: 'Use nextRead directly. The first batch prioritizes flagged pages when available; continue with the remaining pages in batches of one to eight screenshotIds. Use visualIndex with nextOffset only for additional index entries. An index does not mean the pages have been reviewed.',
   };
 }

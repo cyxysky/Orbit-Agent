@@ -12,6 +12,10 @@ function pdfEngine() {
   });
 }
 
+export async function preparePdfEngine() {
+  await Promise.all([pdfEngine(), import('pdfjs-dist/legacy/build/pdf.worker.mjs')]);
+}
+
 /** One document owns its loading task, input copy and worker resources. */
 export async function withPdfDocument(data, operation, { signal, password } = {}) {
   signal?.throwIfAborted();

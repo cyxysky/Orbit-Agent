@@ -7,11 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { OfficeDocumentKind } from '../../office/types.ts';
-import {
-  convertOfficeFile,
-  convertOfficeFileToPath,
-  type LibreOfficeRuntimeOptions,
-} from '../libreoffice.ts';
+import type { LibreOfficeRuntimeOptions } from '../libreoffice.ts';
 import { CodedError, ERROR_CODES } from '../../../errors.ts';
 
 
@@ -125,30 +121,23 @@ export async function generateOfficeJsProgramDocument(input: {
     ], input.abortSignal, input.onProgress);
     await input.onProgress?.({ phase: 'reopen', message: '正在使用 LibreOffice 重新打开并验证文档' });
     const previewPath = input.previewPath || path.join(temporaryDirectory, 'preview.pdf');
-    const wrotePreview = input.previewPath
-      ? await convertOfficeFileToPath({
-          absolutePath: authoredPath,
-          sourceExtension: outputExtension,
-          targetExtension: '.pdf',
-          targetPath: previewPath,
-          abortSignal: input.abortSignal,
-          runtime: input.runtime?.libreOffice,
-        })
-      : false;
-    const previewPdf = input.previewPath ? undefined : await convertOfficeFile({
+    const { exportGeneratedOfficePreview } = await import('./uno.ts');
+    const wrotePreview = await exportGeneratedOfficePreview({
       absolutePath: authoredPath,
-      sourceExtension: outputExtension,
-      targetExtension: '.pdf',
+      extension: outputExtension,
+      documentType: input.documentType,
+      previewPath,
       abortSignal: input.abortSignal,
       runtime: input.runtime?.libreOffice,
+      onProgress: input.onProgress,
     });
-    if (!wrotePreview && !previewPdf) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'LibreOffice is required to reopen and preview JavaScript-generated Office files.');
+    if (!wrotePreview) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'LibreOffice is required to reopen and preview JavaScript-generated Office files.');
     await input.onProgress?.({ phase: 'visual', message: '文档验证完成，预览已生成' });
     const deliveredPath = input.outputPath || authoredPath;
     return {
       buffer: input.outputPath ? undefined : await readFile(authoredPath),
       outputPath: deliveredPath,
-      previewPdf,
+      previewPdf: input.previewPath ? undefined : await readFile(previewPath),
       previewPath,
       report: {
         ...report,

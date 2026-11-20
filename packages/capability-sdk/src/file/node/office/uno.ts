@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { OfficeDocumentKind } from '../../office/types.ts';
-import { resolveLibreOfficeExecutable, resolveLibreOfficePythonExecutable } from '../libreoffice.ts';
+import { convertOfficeFileToPath, resolveLibreOfficeExecutable, resolveLibreOfficePythonExecutable, type LibreOfficeRuntimeOptions } from '../libreoffice.ts';
 import { CodedError, ERROR_CODES } from '../../../errors.ts';
 
 
@@ -309,8 +309,10 @@ async function ensurePersistentUnoHost(executable: string) {
   const child = spawn(executable, [
     '--headless', '--nologo', '--nodefault', '--nofirststartwizard', '--norestore', '--nolockcheck',
     `-env:UserInstallation=${pathToFileURL(profile).href}`,
+    '-env:CrashDumpEnable=false',
     `--accept=${accept}`,
   ], {
+    env: { ...process.env, SAL_DISABLE_OPENCL: '1' },
     stdio: 'ignore',
     windowsHide: true,
   });
@@ -479,6 +481,62 @@ export async function readUnoDocument(input: {
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }).catch(() => undefined);
   }
+}
+
+async function exportUnoPdfPreview(input: {
+  absolutePath: string;
+  previewPath: string;
+  documentType: OfficeDocumentKind;
+  abortSignal?: AbortSignal;
+  onProgress?: Parameters<typeof runWorker>[0]['onProgress'];
+}): Promise<boolean> {
+  input.abortSignal?.throwIfAborted();
+  const soffice = await resolveLibreOfficeExecutable();
+  if (!soffice) return false;
+  const [python, worker] = await Promise.all([resolveLibreOfficePythonExecutable(soffice), resolveUnoProgramWorker()]);
+  if (!python || !worker) return false;
+  return withPersistentUnoHost(soffice, async (initialHost, signal) => {
+    let host = initialHost;
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await runWorker({
+          executable: python,
+          args: [worker, '--preview-input', input.absolutePath, '--preview', input.previewPath,
+            '--document-type', input.documentType, '--soffice', soffice,
+            '--profile', path.join(host.directory, 'preview-profile'), '--uno-pipe', host.pipeName],
+          libreOfficeProgramDirectory: path.dirname(soffice),
+          abortSignal: signal,
+          onProgress: input.onProgress,
+        });
+        return true;
+      } catch (error) {
+        await stopPersistentUnoHost(host);
+        if (attempt >= 2 || signal.aborted || !isTransientUnoBridgeError(error)) throw error;
+        await rm(input.previewPath, { force: true });
+        host = await ensurePersistentUnoHost(soffice);
+      }
+    }
+  }, input.abortSignal);
+}
+
+export async function exportGeneratedOfficePreview(input: {
+  absolutePath: string;
+  extension: string;
+  previewPath: string;
+  documentType: OfficeDocumentKind;
+  abortSignal?: AbortSignal;
+  runtime?: LibreOfficeRuntimeOptions;
+  onProgress?: Parameters<typeof exportUnoPdfPreview>[0]['onProgress'];
+}) {
+  if (!input.runtime && await exportUnoPdfPreview(input)) return true;
+  return convertOfficeFileToPath({
+    absolutePath: input.absolutePath,
+    sourceExtension: input.extension,
+    targetExtension: '.pdf',
+    targetPath: input.previewPath,
+    abortSignal: input.abortSignal,
+    runtime: input.runtime,
+  });
 }
 
 export async function generateUnoProgramDocument(input: {

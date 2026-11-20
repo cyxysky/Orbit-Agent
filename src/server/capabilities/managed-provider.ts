@@ -61,11 +61,12 @@ async function toolResult(value: unknown, sessionId: string, toolId: string): Pr
     if (toolId === 'browser') {
       const data = (structured.ok ? structured.data : structured.error.details) as Record<string, unknown> | undefined;
       if (data?.browserSessionId) {
-        const operation = { ok: structured.ok, actual: JSON.stringify(data), data,
+        const operation = { ok: structured.ok, data,
+          ...(structured.ok ? { summary: structured.summary }
+            : { actual: structured.error.message, failureCategory: structured.error.code }),
           ...(data.observation ? { browserObservation: data.observation } : {}),
           ...(data.manualVerification ? { manualVerification: data.manualVerification, waitingForClient: true } : {}),
           referenceImagePaths: content.flatMap(item => item.type === 'image' ? [item.artifactId] : []),
-          ...(!structured.ok ? { failureCategory: structured.error.code } : {}),
         } as BrowserActionResult;
         const envelope = { runtime: 'webpilot.browser-action-result' as const, result: operation };
         return structured.ok ? { ...structured, content, data: envelope } : { ...structured, content, error: { ...structured.error, details: envelope } };

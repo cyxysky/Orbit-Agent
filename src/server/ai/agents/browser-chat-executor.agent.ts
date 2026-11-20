@@ -25,7 +25,7 @@ import type { AiRequestSnapshot, AiToolContextSnapshot, BrowserOperationRecord, 
 import { getModelSettings } from '@/server/ai/model';
 import { runtimeError } from '@/server/ai/runtime-errors';
 import { agentSystemPrompt } from '@/server/ai/prompts/agent-system-prompt';
-import { BrowserSession, type BrowserActionResult } from '@cjfclonedeep/capability-sdk/browser/node';
+import { BrowserSession, projectBrowserCodeEvidence, type BrowserActionResult } from '@cjfclonedeep/capability-sdk/browser/node';
 import { type BrowserCodeAttachmentBinding, type BrowserCodeCredentialBinding } from '@cjfclonedeep/capability-sdk/browser/node';
 import { richTextToPlainText } from '@/lib/rich-text';
 import { fileToolModelOutput } from './browser-chat-file-model-output';
@@ -386,14 +386,14 @@ function compactToolResultForModel(
       ...(observation.error ? { error: observation.error } : {}),
       ...(observation.disabledReason ? { disabledReason: observation.disabledReason } : {}),
     };
-    modelResult.data = data;
+    modelResult.data = projectBrowserCodeEvidence(data);
     if (modelResult.ok && data.result !== undefined) delete modelResult.summary;
   }
   if (!modelResult.actual) return modelResult;
   // The trace/database retain the complete raw result. The model only needs a
   // compact, actionable representation; otherwise repeated Office validation
   // payloads and stack traces quickly dominate the conversation context.
-  const fileResult = formatFileArtifactResult(name, modelResult.actual);
+  const fileResult = formatFileArtifactResult(name, modelResult.actual, { compactEvidence: true });
   if (fileResult) return { ...modelResult, actual: fileResult };
   if (name === 'file' && action === 'visualReport') {
     try {

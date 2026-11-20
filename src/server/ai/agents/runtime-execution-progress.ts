@@ -6,6 +6,14 @@ function object(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { return undefined; } }
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
+function browserActionEvidence(execution: Record<string, unknown> | undefined) {
+  const completed = Array.isArray(execution?.completedActions) ? execution.completedActions : object(execution?.completed);
+  const attempted = Array.isArray(execution?.attemptedActions) ? execution.attemptedActions
+    : object(execution?.attempted) ?? object(execution?.completed);
+  const count = (value: typeof completed) => Array.isArray(value) ? value.length
+    : typeof value?.count === 'number' && Number.isSafeInteger(value.count) && value.count >= 0 ? value.count : undefined;
+  return { completed, attempted, completedCount: count(completed), attemptedCount: count(attempted) };
+}
 function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
   if (value && typeof value === 'object') return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join(',')}}`;
@@ -58,9 +66,9 @@ export function projectRepeatedNoActionHistory(messages: ModelMessage[]) {
     const input = object(calls[0].input);
     const output = 'value' in results[0].output ? object(results[0].output.value) : undefined;
     const data = object(output?.data), execution = object(data?.executionState);
+    const actions = browserActionEvidence(execution);
     if (input?.action !== 'code' || typeof input.reason !== 'string' || !execution
-      || !Array.isArray(execution.attemptedActions) || execution.attemptedActions.length
-      || !Array.isArray(execution.completedActions) || execution.completedActions.length) return undefined;
+      || actions.attemptedCount !== 0 || actions.completedCount !== 0) return undefined;
     // Call IDs identify exchanges, not their content. Everything else must be
     // identical before deleting an exchange from the model's history.
     const comparable = block.map(message => ({ ...message,
@@ -107,7 +115,7 @@ export function repeatedBrowserExecutionEvidence(messages: ModelMessage[], recor
   const calls = new Map<string, { name: string; input: unknown }>();
   const seen = new Set<string>();
   let run: { signature: string; kind: 'same-call' | 'same-no-action' | 'same-blocked-surface' | 'same-observed-state' | 'repeated-state-cycle'; toolCallIds: string[]; codeHashes: string[];
-    attemptedActions: unknown[]; completedActions: unknown[]; result: unknown } | undefined;
+    attemptedActions: unknown; completedActions: unknown; result: unknown } | undefined;
   const recent: Array<{ signature: string; id: string; codeHash: string }> = [];
   // Include both navigation and extraction receipts. A navigate/read loop has
   // no postActionState on every other call, so visual-only cycles miss it.
@@ -143,18 +151,17 @@ export function repeatedBrowserExecutionEvidence(messages: ModelMessage[], recor
         || !['code', 'mcp', 'act', 'dismissSurface', 'navigate', 'tabs'].includes(String(input?.action))) {
         run = undefined; cycle = undefined; recent.length = 0; exactRecent.length = 0; continue;
       }
-      const attemptedActions = Array.isArray(execution?.attemptedActions) ? execution.attemptedActions : [];
-      const completedActions = Array.isArray(execution?.completedActions) ? execution.completedActions : [];
+      const { attempted: attemptedActions, completed: completedActions, attemptedCount, completedCount } = browserActionEvidence(execution);
       const callInput = Object.fromEntries(Object.entries(input).filter(([key]) => key !== 'reason' && key !== 'recoveryReview'));
       const result = { ok: output?.ok, result: data?.result, error: data?.error, finalPage: data?.finalPage,
         attemptedActions, completedActions, outcome: execution?.outcome || object(output?.actual)?.outcome || data?.outcome };
       const reason = typeof input.reason === 'string' ? input.reason.trim().replace(/\s+/g, ' ') : '';
-      const noAction = input?.action === 'code' && !!execution && attemptedActions.length === 0 && completedActions.length === 0
+      const noAction = input?.action === 'code' && !!execution && attemptedCount === 0 && completedCount === 0
         && reason.length > 0;
       const diagnostics = object(data?.diagnostics);
       const activeSurface = object(diagnostics?.activeSurface);
       const finalPage = object(data?.finalPage);
-      const blockedSurface = output?.ok === false && completedActions.length === 0
+      const blockedSurface = output?.ok === false && completedCount === 0
         && typeof activeSurface?.id === 'string' && typeof finalPage?.url === 'string';
       const observation = object(data?.postActionState) || object(data?.recoveryState);
       const observed = object(observation?.data);

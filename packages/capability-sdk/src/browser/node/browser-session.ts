@@ -4471,18 +4471,18 @@ export class BrowserSession {
 
   async dismissBrowserSurface(input: {
     abortSignal?: AbortSignal;
+    dismissToSurfaceId?: string;
   }): Promise<BrowserActionResult> {
     return this.withSessionOperation(async (signal) => {
       const before = await this.readPageObservation().catch(() => undefined);
-      const page = this.activePage;
       const observedOverlays = before?.surfaces.filter((surface) => surface.likelyOverlay) || [];
       const observedSurface = before?.activeSurface
         || (observedOverlays.length === 1 ? observedOverlays[0] : undefined);
       if (!before || !observedSurface) {
         const ambiguous = observedOverlays.length > 1;
         return {
-          ok: Boolean(before) && !ambiguous,
-          ...(!before || ambiguous ? { failureCategory: ERROR_CODES.SURFACE_DISMISSAL_UNCONFIRMED } : {}),
+          ok: Boolean(before) && !ambiguous && !input.dismissToSurfaceId,
+          ...(!before || ambiguous || input.dismissToSurfaceId ? { failureCategory: ERROR_CODES.SURFACE_DISMISSAL_UNCONFIRMED } : {}),
           summary: !before ? 'Surface state is unavailable; no dismissal input was sent.'
             : ambiguous ? 'Visible overlays are ambiguous; no dismissal input was sent.'
               : 'No active surface was observed; no dismissal input was sent.',
@@ -4491,6 +4491,43 @@ export class BrowserSession {
               : ambiguous ? 'ambiguous-surface' : 'no-active-surface' },
         };
       }
+      if (!input.dismissToSurfaceId) return this.dismissObservedSurface(before, observedSurface, signal);
+
+      const targetId = input.dismissToSurfaceId;
+      const closedSurfaces: Array<{ id: string; method: string }> = [];
+      const targetIndex = before.surfaceStack.findIndex(surface => surface.id === targetId);
+      let current = before;
+      const stop = (outcome: string, summary: string, failedStep?: unknown): BrowserActionResult => ({
+        ok: false, failureCategory: ERROR_CODES.SURFACE_DISMISSAL_UNCONFIRMED, summary,
+        data: { targetSurfaceId: targetId, activeSurfaceId: current.activeSurface?.id, closedSurfaces,
+          closureConfirmed: false, outcome, ...(failedStep ? { failedStep } : {}) },
+      });
+      if (targetIndex < 0) return stop('target-not-in-stack', 'The requested surface is not in the current active surface stack. No input was sent.');
+
+      for (const expected of before.surfaceStack.slice(targetIndex + 1).reverse()) {
+        const active = current.activeSurface;
+        if (active?.id !== expected.id) return stop('surface-changed', 'A different surface became active. Inspect the current state.');
+        if (active.modal || !['popover', 'menu', 'listbox'].includes(active.kind)) {
+          return stop('unsafe-surface', 'The active surface is a dialog or an unclassified popup. Inspect it before dismissing it.');
+        }
+        const result = await this.dismissObservedSurface(current, active, signal);
+        const step = result.data as { after?: BrowserPageObservation; method: string; outcome: string; error?: string; urlChanged?: boolean; inputAttempted?: boolean };
+        if (step.after) current = step.after;
+        if (!result.ok) return stop(step.outcome, result.summary || 'The active surface could not be dismissed.', {
+          surfaceId: active.id, method: step.method, inputAttempted: step.inputAttempted, urlChanged: step.urlChanged, error: step.error,
+        });
+        closedSurfaces.push({ id: active.id, method: step.method });
+      }
+      if (current.activeSurface?.id !== targetId) return stop('target-not-active', 'The requested surface is still not active. Inspect the current state.');
+      return { ok: true, summary: 'The requested surface is active and its descendant popups are closed.',
+        data: { targetSurfaceId: targetId, activeSurfaceId: targetId, closedSurfaces, closureConfirmed: true,
+          outcome: closedSurfaces.length ? 'verified-closed' : 'already-active' } };
+    }, input.abortSignal);
+  }
+
+  private async dismissObservedSurface(before: BrowserPageObservation, observedSurface: NonNullable<BrowserPageObservation['activeSurface']>, signal: AbortSignal): Promise<BrowserActionResult> {
+      signal.throwIfAborted();
+      const page = this.activePage;
       const surfaceId = observedSurface.id;
       let method: 'close-control-click' | 'corner-click' = 'corner-click';
       let point = { x: 0, y: 0 };
@@ -4621,20 +4658,23 @@ export class BrowserSession {
       if (!after) return { ok: false, failureCategory: ERROR_CODES.SURFACE_DISMISSAL_UNCONFIRMED,
         summary: 'Dismissal input was sent, but the resulting surface state could not be read.',
         data: { method, before, point, inputAttempted, closureConfirmed: false, outcome: 'observation-unavailable' } };
+      const hasSurface = (state: BrowserPageObservation, id: string) => state.activeSurface?.id === id
+        || state.surfaceStack.some(surface => surface.id === id)
+        || state.surfaces.some(surface => surface.id === id);
       const deadline = Date.now() + 900;
-      while (Date.now() < deadline && after.surfaces.some((candidate) => candidate.id === surfaceId)) {
+      while (Date.now() < deadline && hasSurface(after, surfaceId)) {
         await raceWithAbort(new Promise<void>((resolve) => setTimeout(resolve, 60)), signal);
         const refreshed = await this.readPageObservation().catch(() => undefined);
         if (!refreshed) break;
         after = refreshed;
       }
-      const closed = !after.surfaces.some((candidate) => candidate.id === surfaceId);
+      const closed = !hasSurface(after, surfaceId);
       const replacementPopup = Boolean(after.activeSurface?.likelyOverlay
         && after.activeSurface.id !== surfaceId
-        && !before.surfaces.some((candidate) => candidate.id === after.activeSurface?.id));
+        && !hasSurface(before, after.activeSurface.id));
       const navigated = after.url !== before.url;
       const lostParentSurfaceIds = before.surfaceStack
-        .filter((candidate) => candidate.id !== surfaceId && !after.surfaces.some((next) => next.id === candidate.id))
+        .filter((candidate) => candidate.id !== surfaceId && !hasSurface(after, candidate.id))
         .map((candidate) => candidate.id);
       const verified = closed && !replacementPopup && !navigated && lostParentSurfaceIds.length === 0;
       return {
@@ -4650,7 +4690,6 @@ export class BrowserSession {
           outcome: verified ? 'verified-closed' : navigated ? 'navigation-side-effect' : replacementPopup ? 'popup-replaced'
             : closed ? 'side-effect' : 'verified-open' },
       };
-    }, input.abortSignal);
   }
 
   async readStructuredPageText() {
@@ -5540,7 +5579,7 @@ export class BrowserSession {
     await step('prepare-page', () => this.ensurePageGroup(page, signal));
     await step('prepare-runtime', () => this.ensureBrowserPageRuntime(page, signal));
     await step('prepare-dom-journal', () => this.resetInterActionChangeJournal(signal));
-    await step('prepare-dom-changes', () => this.discardDomChanges(signal));
+    const initialDomEpochs = await step('prepare-dom-changes', () => this.discardDomChanges(signal));
     const initialUrl = page.url();
     const executionId = randomUUID();
     const targetIds = await step('resolve-session-targets', () => this.browserCodeOwnedTargetIds(signal));
@@ -5663,14 +5702,36 @@ export class BrowserSession {
     const effectiveError = execution.error || reportedFailure;
     const returnedPage = execution.value && typeof execution.value === 'object' && !Array.isArray(execution.value)
       ? execution.value as Record<string, unknown> : undefined;
+    const returnedEvidence = typeof execution.value === 'string' ? Boolean(execution.value.trim())
+      : Array.isArray(execution.value) ? execution.value.length > 0
+      : Boolean(returnedPage && returnedPage.truncated !== true && Object.keys(returnedPage).length);
+    const observedDomUnchanged = effectiveOk && returnedEvidence && !noDeclaredActionExecuted
+      && execution.executionState?.phase === 'finished' && execution.executionState.outcome === 'returned'
+      && !execution.executionState.attemptedActions.length && !execution.executionState.completedActions.length
+      && !inferredActivity.actions.length && !inferredActivity.navigationChanged && !inferredActivity.tabChanged
+      && !downloaded.length && !execution.kernelReset
+      && await step('compare-readback-dom', async () => {
+        const frames = finalPage.frames();
+        if (frames.length !== initialDomEpochs.size) return false;
+        const unchanged = await Promise.all(frames.map(async (frame) => {
+          const before = initialDomEpochs.get(frame);
+          if (!before || before.epoch === undefined) return false;
+          const epoch = await raceWithAbort(frame.evaluate(() =>
+            (window as WindowWithAiDomRuntime).__aiDomRuntime?.mutationState().epoch), signal).catch(() => undefined);
+          return epoch === before.epoch && this.browserRuntimeRevisionByFrame.get(frame) === before.revision;
+        }));
+        return finalPage === this.page && !finalPage.isClosed() && finalPage.url() === initialUrl && unchanged.every(Boolean);
+      });
     const payload = {
       result: execution.value ?? null,
+      ...(observedDomUnchanged ? { observedDomUnchanged: true } : {}),
       ...(execution.partialResults !== undefined ? { partialResults: execution.partialResults } : {}),
       ...(noDeclaredActionExecuted ? {
         actionOutcome: 'skipped',
         actionNote: 'The code declared a browser action, but no browser action was attempted. A conditional target guard may have skipped it. The returned page data is still valid; inspect the current target before choosing a changed action.',
       } : {}),
       ...(effectiveError ? { error: effectiveError } : {}),
+      ...(execution.actionFailure ? { actionFailure: execution.actionFailure } : {}),
       ...(execution.diagnostics ? { diagnostics: execution.diagnostics } : {}),
       ...(execution.aborted === true ? { aborted: true } : {}),
       ...(execution.executionState ? { executionState: execution.executionState } : {}),
@@ -5698,7 +5759,7 @@ export class BrowserSession {
         ? noDeclaredActionExecuted
           ? `Browser script returned page data in ${Date.now() - operation.startedAt}ms, but its declared action was skipped; no action completed. Inspect the current target before proceeding.`
           : `Browser script returned in ${Date.now() - operation.startedAt}ms; business outcome requires verification from the returned evidence.`
-        : `Browser script ${reportedFailure ? 'returned a failure' : execution.executionState?.status || 'failed'}; ${execution.executionState?.completedActions.length || 0} action(s) completed. Review data.error, data.diagnostics when available, and the current observation before choosing a changed recovery action.`,
+        : `Browser script ${reportedFailure ? 'returned a failure' : execution.executionState?.status || 'failed'}; ${execution.executionState?.completedActions.length || 0} action(s) completed. Check the failed action, partial results and current state before continuing.`,
       ...(emittedImagePaths.length ? { referenceImagePath: emittedImagePaths[0], referenceImagePaths: emittedImagePaths } : {}),
     };
     if (execution.kernelReset) {
@@ -9179,12 +9240,15 @@ export class BrowserSession {
   private async discardDomChanges(signal?: AbortSignal) {
     signal?.throwIfAborted();
     const frames = this.activePage.frames();
-    await Promise.all(frames.map((frame) => frame.evaluate(() => {
-      const runtime = (window as WindowWithAiDomRuntime).__aiDomRuntime;
-      return runtime?.discardDomChanges();
-    }).catch(() => undefined)));
+    const epochs = await Promise.all(frames.map(async (frame) => {
+      const revision = this.browserRuntimeRevisionByFrame.get(frame);
+      const result = await frame.evaluate(() => (window as WindowWithAiDomRuntime).__aiDomRuntime?.discardDomChanges())
+        .catch(() => undefined);
+      return [frame, { epoch: result?.epoch, revision }] as const;
+    }));
     signal?.throwIfAborted();
     this.domChangeErrors = [];
+    return new Map(epochs);
   }
 
   private intersectViewportClip(left: BrowserUseViewportClip, right: BrowserUseViewportClip) {

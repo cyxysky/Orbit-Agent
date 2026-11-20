@@ -162,13 +162,30 @@ export async function readFileAttachment(input: FileTextSelection & {
     const resolvedAttachment = size === attachment.size ? attachment : { ...attachment, size };
     if (attachment.kind !== 'tab' && size === 0) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, '文件内容为空，无法解析。');
     const kind = attachmentKind(resolvedAttachment);
-    const buffer = input.includeVisuals && kind !== 'tab'
+    const offset = normalizedOffset(input.offset);
+    const limit = normalizeFileReadLimit(input.limit);
+    const buffer = input.includeVisuals && kind !== 'tab' && kind !== 'text'
       ? await readFile(input.absolutePath!)
       : undefined;
-    const [content, visuals] = await Promise.all([
-      extractAttachmentText(resolvedAttachment, input.absolutePath, buffer, {
+    const readPage = async (): Promise<FileTextExtractionResult & { totalLength: number }> => {
+      if (kind === 'text') {
+        if (input.sheet || input.range || input.section) {
+          throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Office selections require the UNO document reader.');
+        }
+        if (input.contentPages?.length) {
+          throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'contentPages are not supported for plain text.');
+        }
+        const { readPlainTextPage } = await import('./text-extraction.ts');
+        const page = await readPlainTextPage({ path: input.absolutePath!, offset, limit, abortSignal: input.abortSignal });
+        return { ...page, parser: kind, truncated: false, warnings: [] };
+      }
+      const extracted = await extractAttachmentText(resolvedAttachment, input.absolutePath, buffer, {
         sheet: input.sheet, range: input.range, contentPages: input.contentPages, section: input.section, abortSignal: input.abortSignal,
-      }),
+      });
+      return { ...extracted, text: extracted.text.slice(offset, offset + limit), totalLength: extracted.text.length };
+    };
+    const [content, visuals] = await Promise.all([
+      readPage(),
       input.includeVisuals && buffer
         ? (await import('./office/preview.ts')).renderFilePreview({
             absolutePath: input.absolutePath!,
@@ -180,11 +197,8 @@ export async function readFileAttachment(input: FileTextSelection & {
           })
         : undefined,
     ]);
-    const offset = normalizedOffset(input.offset);
     input.abortSignal?.throwIfAborted();
-    const limit = normalizeFileReadLimit(input.limit);
-    const slice = content.text.slice(offset, offset + limit);
-    const nextOffset = offset + slice.length;
+    const nextOffset = offset + content.text.length;
     const visualSummary = visuals ? [
       `视觉内容：渲染器=${visuals.renderer}${visuals.pageCount ? `；总页数=${visuals.pageCount}` : ''}${visuals.renderedPages.length ? `；本次页面=${visuals.renderedPages.join(',')}` : ''}${visuals.imagePaths.length ? `；已向下一轮模型请求附加 ${visuals.imagePaths.length} 张图像` : ''}`,
       visuals.warning || '',
@@ -201,9 +215,9 @@ export async function readFileAttachment(input: FileTextSelection & {
         ...visualSummary,
         ...(input.includeVisuals && kind === 'image' && !visuals?.imagePaths.length
           ? ['图片像素未能附加；以下仅为元数据，不能据此确认图片主体或视觉质量。请使用可解码的图片素材。'] : []),
-        `字符区间：${offset}-${nextOffset} / ${content.text.length}${nextOffset < content.text.length ? `；仍有内容，下次 offset=${nextOffset}` : content.truncated ? '；已到本次提取末尾，原文档尚未完整读取' : '；已到所选范围末尾'}`,
+        `字符区间：${offset}-${nextOffset} / ${content.totalLength}${nextOffset < content.totalLength ? `；仍有内容，下次 offset=${nextOffset}` : content.truncated ? '；已到本次提取末尾，原文档尚未完整读取' : '；已到所选范围末尾'}`,
         '',
-        slice || '[该区间没有可读文本]',
+        content.text || '[该区间没有可读文本]',
       ].join('\n'),
       referenceImagePaths: visuals?.imagePaths.length ? visuals.imagePaths : undefined,
     };

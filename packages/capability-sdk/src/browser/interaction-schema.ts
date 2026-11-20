@@ -7,11 +7,12 @@ export const browserControlShape = {
   }, 'Use an absolute HTTP(S) URL or about:blank.').optional(),
   tabOperation: z.enum(['list', 'open', 'select', 'close']).optional(),
   tabId: z.string().min(1).max(300).optional(),
+  dismissToSurfaceId: z.string().min(1).max(300).optional().describe('dismissSurface only. Keep this observed ancestor surface open while closing its active descendant popups. Omit to dismiss one surface.'),
 };
 const visualBrowserBaseSchema = z.object({
   ...browserControlShape,
   action: z.enum(['observe', 'act', 'images', 'dismissSurface', 'navigate', 'tabs', 'waitForHumanVerification', 'requestUserInput'])
-    .describe('dismissSurface clicks viewport (0,0) to close an option surface; check closureConfirmed and the latest screenshot before continuing.'),
+    .describe('dismissSurface closes an observed surface and verifies the result; check closureConfirmed before continuing.'),
   reason: z.string().min(1).max(300),
   question: z.string().min(1).max(4000).optional().describe('requestUserInput: the complete user-facing question in Markdown. Preserve paragraph breaks; use headings and lists for multiple options or files. Identify the material or decision needed to continue the current task.'),
   observationId: z.string().optional(),
@@ -31,6 +32,7 @@ const visualBrowserBaseSchema = z.object({
 export function validateBrowserVisualInput(input: Omit<z.infer<typeof visualBrowserBaseSchema>, "action" | "reason"> & {action: string; reason?: string}, ctx: z.RefinementCtx) {
   if (input.action === 'requestUserInput' && !input.question) ctx.addIssue({ code: 'custom', path: ['question'], message: 'requestUserInput requires question' });
   if (input.action === 'navigate' && !input.url) ctx.addIssue({ code: 'custom', path: ['url'], message: 'navigate requires url' });
+  if (input.dismissToSurfaceId && input.action !== 'dismissSurface') ctx.addIssue({ code: 'custom', path: ['dismissToSurfaceId'], message: 'dismissToSurfaceId is only supported by dismissSurface.' });
   if (input.action === 'tabs') {
     if (!input.tabOperation) ctx.addIssue({ code: 'custom', path: ['tabOperation'], message: 'tabs requires tabOperation' });
     if (['select', 'close'].includes(input.tabOperation || '') && !input.tabId) ctx.addIssue({ code: 'custom', path: ['tabId'], message: 'select/close requires a tabId from tabs list' });
@@ -51,7 +53,7 @@ export function validateBrowserVisualInput(input: Omit<z.infer<typeof visualBrow
 }
 export const visualBrowserInputSchema = visualBrowserBaseSchema.superRefine(validateBrowserVisualInput);
 
-export const visualBrowserDescription = 'Pure visual browser. navigate opens an absolute URL in the active tab. tabs lists/opens/selects/closes session tabs through browser controls, without DOM access. observe captures current PNG; act performs one complete page mouse/keyboard gesture, including double/right click, drag and held modifiers, using CURRENT observationId and CSS viewport coordinates. dismissSurface clicks viewport (0,0) to close an option surface and returns closure evidence without an observationId. images selects historical comparison images (latest always retained). DOM, AX, JavaScript and locators are unavailable. Old screenshots cannot authorize actions. Call observe after navigation or a stale-action rejection; inspect current state after an uncertain action.';
+export const visualBrowserDescription = 'Pure visual browser. navigate opens an absolute URL in the active tab. tabs lists/opens/selects/closes session tabs through browser controls, without DOM access. observe captures current PNG; act performs one complete page mouse/keyboard gesture, including double/right click, drag and held modifiers, using CURRENT observationId and CSS viewport coordinates. dismissSurface closes an observed option surface and verifies closure without an observationId. images selects historical comparison images (latest always retained). DOM, AX, JavaScript and locators are unavailable. Old screenshots cannot authorize actions. Call observe after navigation or a stale-action rejection; inspect current state after an uncertain action.';
 
 export const visualBrowserSkill = {
   id: 'system-browser-visual-runtime', title: 'Visual Browser', required: true,
