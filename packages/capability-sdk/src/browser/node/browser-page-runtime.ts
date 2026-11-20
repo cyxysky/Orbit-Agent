@@ -15,7 +15,7 @@ import type {
 import { CodedError, ERROR_CODES } from '../../errors.ts';
 
 
-export const AI_DOM_RUNTIME_VERSION = 48;
+export const AI_DOM_RUNTIME_VERSION = 49;
 
 export function installAccessibilitySnapshotExportControl() {
   if (window.top !== window) return;
@@ -626,6 +626,31 @@ export function installAiBrowserPageRuntime(runtimeVersion: number) {
 
   function textOf(element: Element, maxLength = 160) {
     return normalize((element as HTMLElement).innerText || element.textContent || '').slice(0, maxLength);
+  }
+
+  function describeActionTarget(element: Element) {
+    const tag = element.localName;
+    const labelledBy = element.getAttribute('aria-labelledby')?.trim().split(/\s+/).slice(0, 6) || [];
+    const root = element.getRootNode() as Document | ShadowRoot;
+    const referencedLabel = labelledBy.map(id => root.getElementById?.(id)).filter(Boolean)
+      .map(label => textOf(label!, 80)).join(' ');
+    const labels = (element as HTMLInputElement).labels;
+    const associatedLabel = labels ? [...labels].slice(0, 3).map(label => textOf(label, 80)).join(' ') : '';
+    const role = element.getAttribute('role');
+    const renderedLabel = !isContentEditableOwner(element)
+      && (['button', 'a', 'label', 'summary'].includes(tag) || ['button', 'link', 'menuitem', 'option', 'tab'].includes(role || ''))
+      ? textOf(element, 80) : '';
+    const label = normalize(referencedLabel || element.getAttribute('aria-label') || associatedLabel
+      || renderedLabel || element.getAttribute('title') || element.getAttribute('name') || '').slice(0, 80);
+    const row = element.closest('tr, [role="row"]');
+    const rowHeader = row?.querySelector('th[scope="row"], [role="rowheader"]');
+    const rowLabel = rowHeader ? textOf(rowHeader, 60) : '';
+    const rowIndex = row?.getAttribute('aria-rowindex');
+    return {
+      control: (role || (tag === 'input' ? `input:${(element as HTMLInputElement).type}` : tag)).slice(0, 40),
+      ...(label ? { label } : {}),
+      ...(rowLabel ? { row: rowLabel } : rowIndex && /^\d{1,12}$/.test(rowIndex) ? { row: rowIndex } : {}),
+    };
   }
 
   function topmostRenderableAt(x: number, y: number, options: { requirePointerEvents?: boolean } = {}) {
@@ -2950,6 +2975,7 @@ export function installAiBrowserPageRuntime(runtimeVersion: number) {
     activeSurfaceElement: () => resolveSurfaceState().activeEntry?.element,
     markSurfaceInteraction: rememberSurfaceSource,
     actionability,
+    describeActionTarget,
     isOverlay,
     isTraversable,
     isRenderable,

@@ -17,6 +17,18 @@ export type BrowserStateReadOptions = {
 const CAPTURE_TTL_MS = 120_000;
 const MAX_CAPTURES = 4;
 const MAX_CAPTURE_CHARS = 2_000_000;
+const MAX_CAPTURE_COLLECTIONS = 4;
+
+type BrowserStateCollectionCoverage = {
+  frame: string;
+  role: string;
+  label?: string;
+  renderedCount: number;
+  declaredTotal: number | null;
+  renderedRanges?: Array<[number, number]>;
+  additionalRanges?: number;
+  allItemsRendered: boolean | null;
+};
 
 export type BrowserStateCoverage = {
   scope: 'page' | 'active-surface' | 'frame' | 'all-frames';
@@ -30,6 +42,8 @@ export type BrowserStateCoverage = {
   selectorMisses?: number;
   matchedLines?: number;
   queryMatches?: number[];
+  collections?: BrowserStateCollectionCoverage[];
+  collectionsOmitted?: number;
 };
 
 type Capture = BrowserStateSnapshot & {
@@ -147,6 +161,59 @@ function describeObservation(observation?: BrowserPageObservation): string {
   })}`;
 }
 
+function readCollectionCoverage(scope: Element, maxCollections: number) {
+  const collectionSelector = '[role="listbox"], [role="list"], [role="menu"], [role="menubar"], [role="tree"], ul, ol, select';
+  const itemSelector = '[role="option"], [role="listitem"], [role="treeitem"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], li';
+  const enclosing = scope.closest(collectionSelector);
+  const containers = [...(enclosing ? [enclosing] : []), ...scope.querySelectorAll(collectionSelector)];
+  const readPositiveInt = (value: string | null) => {
+    if (!value || !/^\d+$/.test(value.trim())) return null;
+    const number = Number(value);
+    return Number.isSafeInteger(number) && number > 0 ? number : null;
+  };
+  const collections: Array<Omit<BrowserStateCollectionCoverage, 'frame'>> = [];
+  for (const container of containers.slice(0, maxCollections)) {
+    const role = container.getAttribute('role') || (container.localName === 'select' ? 'select' : 'list');
+    const nativeOptions = container instanceof HTMLSelectElement ? [...container.options] : undefined;
+    const items = nativeOptions ?? [...container.querySelectorAll(itemSelector)].filter(item => item.closest(collectionSelector) === container
+      && !item.closest('[aria-hidden="true"], [hidden]') && item.getClientRects().length > 0
+      && getComputedStyle(item).visibility === 'visible');
+    const scopedItems = items.filter(item => scope.contains(item));
+    const positions = new Set<number>();
+    const totals = new Set<number | null>();
+    const groups = new Set<Element>();
+    for (const item of scopedItems) {
+      const group = item.closest('[role="group"]');
+      groups.add(group && container.contains(group) ? group : container);
+      const total = item.getAttribute('aria-setsize');
+      if (total !== null) totals.add(readPositiveInt(total));
+      const position = readPositiveInt(item.getAttribute('aria-posinset'));
+      if (position !== null) positions.add(position);
+    }
+    // ARIA positions and totals can describe siblings within each group.
+    // Those indices cannot be combined into one range across groups.
+    const sameGroup = groups.size <= 1;
+    const declaredTotal = nativeOptions?.length ?? (sameGroup && totals.size === 1 ? [...totals][0] : null);
+    const ranges: Array<[number, number]> = [];
+    for (const position of sameGroup ? [...positions].sort((left, right) => left - right) : []) {
+      const last = ranges.at(-1);
+      if (last && position === last[1] + 1) last[1] = position;
+      else ranges.push([position, position]);
+    }
+    const renderedCount = scopedItems.length;
+    const fullRange = ranges.length === 1 && ranges[0][0] === 1 && ranges[0][1] === declaredTotal;
+    const allItemsRendered = declaredTotal === null ? null
+      : renderedCount < declaredTotal ? false
+      : renderedCount === declaredTotal && (nativeOptions || fullRange) ? true : null;
+    const label = container.getAttribute('aria-label')?.trim().slice(0, 60);
+    collections.push({ role: role.slice(0, 24), ...(label ? { label } : {}), renderedCount, declaredTotal,
+      ...(ranges.length ? { renderedRanges: ranges.slice(0, 3) } : {}),
+      ...(ranges.length > 3 ? { additionalRanges: ranges.length - 3 } : {}),
+      allItemsRendered });
+  }
+  return { collections, omitted: Math.max(0, containers.length - maxCollections) };
+}
+
 async function readFrameTree(frame: Frame, selector: string | undefined, signal?: AbortSignal, surfaceSelector?: string) {
   const surface = surfaceSelector ? frame.locator(surfaceSelector).filter({ visible: true }) : undefined;
   if (surface) {
@@ -161,13 +228,22 @@ async function readFrameTree(frame: Frame, selector: string | undefined, signal?
     if (count === 0) return undefined;
     if (count > 1) throw new Error(`Selector matched ${count} elements. Refine it to a unique element.`);
   }
+  let tree: string;
   try {
-    return { tree: await raceWithAbort(target.ariaSnapshot({ timeout: 5_000 }), signal), textFallback: false };
+    tree = await raceWithAbort(target.ariaSnapshot({ timeout: 5_000 }), signal);
   } catch (error) {
     signal?.throwIfAborted();
     const tree = await raceWithAbort(target.innerText({ timeout: 1_500 }), signal).catch(() => { throw error; });
     return { tree, textFallback: true };
   }
+  // Only scoped collection reads need additional DOM metadata. A body-only AX
+  // read remains a single capture even on pages with many navigation lists.
+  const collection = (surfaceSelector || selector)
+    && /^\s*- (?:listbox|list|menu|menubar|tree|combobox|option|listitem|treeitem|menuitem(?:checkbox|radio)?)\b/m.test(tree)
+    ? await raceWithAbort(target.evaluate(readCollectionCoverage, MAX_CAPTURE_COLLECTIONS, { timeout: 1_000 }), signal).catch(() => undefined)
+    : undefined;
+  signal?.throwIfAborted();
+  return { tree, textFallback: false, ...(collection ? { collection } : {}) };
 }
 
 class StaleBrowserStateError extends Error {}
@@ -175,6 +251,11 @@ class StaleBrowserStateError extends Error {}
 function stateResult(capture: Capture, offset: number, maxOutputChars = 40_000) {
   const budget = Number.isFinite(maxOutputChars) ? Math.min(200_000, Math.max(1_000, Math.floor(maxOutputChars))) : 40_000;
   const source = capture.pageState;
+  const { collections, collectionsOmitted, ...scopeCoverage } = capture.coverage;
+  const shownCollections = collections?.slice(0, Math.max(1, Math.floor(budget / 1_500)));
+  const omittedCollections = (collectionsOmitted || 0) + (collections?.length || 0) - (shownCollections?.length || 0);
+  const coverage = { ...scopeCoverage, ...(shownCollections?.length ? { collections: shownCollections } : {}),
+    ...(omittedCollections ? { collectionsOmitted: omittedCollections } : {}) };
   const tabs: BrowserStateSnapshot['tabs'] = [];
   let tabBudget = Math.min(budget / 5, 8_000);
   for (const tab of (offset === 0 ? capture.tabs.slice(0, 100) : [])) {
@@ -187,7 +268,7 @@ function stateResult(capture: Capture, offset: number, maxOutputChars = 40_000) 
     ...(offset === 0 ? { tabs, tabsTruncated: tabs.length < capture.tabs.length } : {}),
     activePage: { url: clip(capture.activePage.url, budget < 2_000 ? 120 : 500), title: clip(capture.activePage.title, budget < 2_000 ? 80 : 200) },
     snapshotId: capture.id, capturedAt: new Date(capture.capturedAt).toISOString(), offset,
-    totalCharacters: source.length, coverage: capture.coverage,
+    totalCharacters: source.length, coverage,
   };
   // Metadata can contain escaped control characters. Keep the minimum budget usable even for such pages.
   if (budget < 2_000 && JSON.stringify(base).length > budget - 180) {
@@ -214,9 +295,11 @@ function stateResult(capture: Capture, offset: number, maxOutputChars = 40_000) 
     if (lineBreak > offset && end - lineBreak < (end - offset) / 4) end = lineBreak;
     if (end <= offset) throw new Error('State page metadata exceeds maxOutputChars. Increase the output budget.');
   }
-  const coverage = capture.coverage;
   const notes = [];
   if (coverage.partial) notes.push('Some selected frames could not be read. See frame diagnostics.');
+  if (offset === 0 && shownCollections?.some(collection => collection.allItemsRendered !== true)) {
+    notes.push('Collection coverage describes rendered items. A complete text response can still omit unloaded choices.');
+  }
   if (offset === 0 && coverage.matchedLines === 0) {
     notes.push(coverage.scope === 'active-surface' || coverage.selectedFrames < coverage.availableFrames
       ? 'No matching lines in this scope. Read state with scope=all or select a frame.'
@@ -362,6 +445,14 @@ export class BrowserStateReader {
           }
           coverage.readFrames++;
           if (read.textFallback) coverage.textFallbackFrames = (coverage.textFallbackFrames || 0) + 1;
+          if (read.collection) {
+            const retained = coverage.collections ?? [];
+            const available = MAX_CAPTURE_COLLECTIONS - retained.length;
+            retained.push(...read.collection.collections.slice(0, available).map(collection => ({ frame: path, ...collection })));
+            if (retained.length) coverage.collections = retained;
+            const omitted = read.collection.omitted + Math.max(0, read.collection.collections.length - available);
+            if (omitted) coverage.collectionsOmitted = (coverage.collectionsOmitted || 0) + omitted;
+          }
           if (match) {
             coverage.matchedLines! += match.matchedLines;
             if (coverage.queryMatches) coverage.queryMatches = coverage.queryMatches.map((count, index) => count + match.queryMatches[index]);

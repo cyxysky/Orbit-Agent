@@ -97,9 +97,19 @@ export type BrowserCodeExecutionState = {
   attemptedActions: string[];
   /** Playwright calls that returned successfully; does not assert business success. */
   completedActions: string[];
+  recentCompletedActions?: BrowserCodeCompletedAction[];
   outcome: 'not-started' | 'returned' | 'unknown';
   requiresStateRefresh: boolean;
   safeToRetry: boolean;
+};
+
+export type BrowserCodeActionTarget = { control: string; label?: string; row?: string };
+
+type BrowserCodeCompletedAction = {
+  index: number;
+  action: string;
+  target: BrowserCodeActionTarget;
+  destination?: BrowserCodeActionTarget;
 };
 
 function browserCodeFailureText(value: unknown) {
@@ -398,6 +408,7 @@ export type BrowserCodeKernelOptions = {
 type PendingExecution = {
   attemptedActions: string[];
   completedActions: string[];
+  recentCompletedActions: BrowserCodeCompletedAction[];
   abortSignal?: AbortSignal;
   onAbort: () => void;
   requestId: string;
@@ -408,7 +419,7 @@ type PendingExecution = {
 const maxDiagnosticChars = 4_000;
 const defaultBrowserCodeKernelReadyTimeoutMs = 10_000;
 const defaultBrowserCodeExecutionTimeoutMs = 90_000;
-export const BROWSER_CODE_KERNEL_RUNTIME_REVISION = 65;
+export const BROWSER_CODE_KERNEL_RUNTIME_REVISION = 66;
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number) {
   const parsed = typeof value === 'number' ? value : Number(value);
@@ -606,10 +617,10 @@ function browserCodeKernelMain() {
   const imageDigest = (value: Uint8Array) => childCreateHash('sha256').update(value).digest('hex');
 
   const recordAction = (action: string) => {
-    if (activeExecution) {
-      activeExecution.actions.push(action);
-    }
-    if (activeExecution) send({ type: 'action-progress', requestId: activeExecution.requestId, action, completed: false });
+    if (!activeExecution) return undefined;
+    const index = activeExecution.actions.push(action);
+    send({ type: 'action-progress', requestId: activeExecution.requestId, action, completed: false });
+    return index;
   };
 
   const send = (payload: Record<string, unknown>) => {
@@ -740,19 +751,19 @@ function browserCodeKernelMain() {
   const credentialLocatorPrototypes = new WeakSet<object>();
   let nativeFrameLocator: ((this: object, selector: string) => import('patchright').Locator) | undefined;
   let nativeLocatorFill: ((this: object, value: string) => Promise<void>) | undefined;
+  let nativeLocatorBoundingBox: import('patchright').Locator['boundingBox'] | undefined;
   const nativeLocatorActions = new Map<
     string,
     (this: object, ...args: unknown[]) => Promise<unknown>
   >();
 
-  const actionArgsWithMinimumTimeout = (args: unknown[], optionsIndex: number) => {
-    const options = args[optionsIndex];
-    if (!options || typeof options !== 'object' || Array.isArray(options)) return args;
-    const timeout = Number(Reflect.get(options, ERROR_CODES.TIMEOUT));
-    if (!Number.isFinite(timeout) || timeout <= 0 || timeout >= browserCodeActionTimeoutMs) return args;
-    const normalized = [...args];
-    normalized[optionsIndex] = { ...options, timeout: browserCodeActionTimeoutMs };
-    return normalized;
+  const remainingActionTimeout = (deadline: number, action: string, target?: BrowserCodeActionTarget) => {
+    if (deadline === Infinity) return 0;
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining > 0) return remaining;
+    throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `ACTIONABILITY_FAILED: ${action}: timed out before input`, {
+      cause: { action, inputSent: false, ...(target ? { target } : {}) },
+    });
   };
 
   const screenshotArgsWithDefaultTimeout = (args: unknown[]) => {
@@ -1129,9 +1140,10 @@ function browserCodeKernelMain() {
   const completeStateChangingAction = async (
     page: import('patchright').Page | undefined,
     action: string,
+    recentAction?: Omit<BrowserCodeCompletedAction, 'action'>,
   ) => {
     if (!activeExecution || !page) return;
-    send({ type: 'action-progress', requestId: activeExecution.requestId, action, completed: true });
+    send({ type: 'action-progress', requestId: activeExecution.requestId, action, completed: true, ...recentAction });
     const before = activeExecution.observationsBeforeAction.get(page);
     const after = await readUnifiedPageObservation(page);
     activeExecution.observationsBeforeAction.set(page, after);
@@ -1348,10 +1360,18 @@ function browserCodeKernelMain() {
     }
   };
 
+  const targetInPage = (element: Element, scroll: boolean) => {
+    if (scroll) element.scrollIntoView({ block: 'center', inline: 'center' });
+    const runtime = (window as Window & { __aiDomRuntime?: {
+      describeActionTarget(target: Element): BrowserCodeActionTarget;
+    } }).__aiDomRuntime;
+    return runtime?.describeActionTarget?.(element);
+  };
+
   const resolveActionableLocator = async (
     locator: object,
     action: string,
-    deadline = Date.now() + browserCodeActionTimeoutMs,
+    deadline = performance.now() + browserCodeActionTimeoutMs,
   ) => {
     if (
       !locator
@@ -1367,23 +1387,31 @@ function browserCodeKernelMain() {
     }
     const originalCandidate = locator as import('patchright').Locator;
     const targetPage = locatorPage(originalCandidate);
-    const targetFrames = targetPage?.frames() || (locatorFrame(originalCandidate) ? [locatorFrame(originalCandidate)!] : []);
-    await Promise.all(targetFrames.filter(frame => !frame.isDetached()).map(ensureFrameRuntime));
+    const rootFrame = locatorFrame(originalCandidate);
+    const selector = String(Reflect.get(originalCandidate, '_selector') || '');
+    const targetFrames = new Set<import('patchright').Frame>();
+    for (let frame = rootFrame; frame; frame = frame.parentFrame() || undefined) targetFrames.add(frame);
+    await Promise.all([...targetFrames].map(ensureFrameRuntime));
     // A locator bound directly to a child Frame must also honor the state of
     // its containing iframe and custom/ARIA-disabled hosts in parent documents.
-    await assertContainingFramesEnabled(locatorFrame(originalCandidate));
-    {
-      // FrameLocator keeps its root frame in _frame. Resolve each observed
-      // frame-entry prefix before every input; native trials must not bypass
-      // the semantic disabled state of a containing frame.
-      const selector = String(Reflect.get(originalCandidate, '_selector') || '');
-      const rootFrame = locatorFrame(originalCandidate);
-      const marker = ' >> internal:control=enter-frame >> ';
-      for (let index = selector.indexOf(marker); rootFrame && index >= 0; index = selector.indexOf(marker, index + marker.length)) {
-        assertOwnerEnabled(await rootFrame.locator(selector.slice(0, index)).evaluate(ownerDisabled));
-      }
+    await assertContainingFramesEnabled(rootFrame);
+    // A FrameLocator keeps the outer frame in _frame. Watch the actual
+    // content frame and its ancestors, including nested FrameLocators.
+    const frameOwnerLocators: import('patchright').Locator[] = [];
+    const marker = ' >> internal:control=enter-frame >> ';
+    for (let index = selector.indexOf(marker); rootFrame && index >= 0; index = selector.indexOf(marker, index + marker.length)) {
+      const ownerLocator = rootFrame.locator(selector.slice(0, index));
+      const owner = await ownerLocator.elementHandle({ timeout: remainingActionTimeout(deadline, action) });
+      try {
+        assertOwnerEnabled(await owner.evaluate(ownerDisabled));
+        const frame = await owner.contentFrame();
+        if (!frame) throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'BROWSER_INPUT_PREFLIGHT_FAILED: containing frame is unavailable.');
+        targetFrames.add(frame);
+        await ensureFrameRuntime(frame);
+        frameOwnerLocators.push(ownerLocator);
+      } finally { await owner.dispose(); }
     }
-    const uidSelector = String(Reflect.get(originalCandidate, '_selector') || '').includes(browserCodeUidAttribute);
+    const uidSelector = selector.includes(browserCodeUidAttribute);
     const assertCurrentUid = async () => {
       if (!uidSelector) return;
       const bindings = activeExecution?.uidBindings;
@@ -1431,7 +1459,7 @@ function browserCodeKernelMain() {
       } as const;
     }, { action, waitForAnimations });
     const inspectRenderedCandidates = () => settleKernelTask(
-      inspectCandidates(true), Math.max(1, deadline - Date.now()), 'target rendering and actionability',
+      inspectCandidates(true), Math.max(1, Math.min(browserCodeActionTimeoutMs, deadline - performance.now())), 'target rendering and actionability',
     );
     let inspection = await inspectRenderedCandidates();
     if (inspection.ok && inspection.value.status === 'no-target') {
@@ -1441,7 +1469,7 @@ function browserCodeKernelMain() {
       try {
         await candidateSet.first().waitFor({
           state: skipVisibleFilter ? 'attached' : 'visible',
-          timeout: Math.max(1, deadline - Date.now()),
+          timeout: remainingActionTimeout(deadline, action),
         });
       } catch (error) {
         if (!(error instanceof Error) || error.name !== 'TimeoutError') throw error;
@@ -1455,23 +1483,34 @@ function browserCodeKernelMain() {
       throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'BROWSER_INPUT_PREFLIGHT_FAILED: actionability runtime is not ready; refresh state before input.');
     }
     let results = inspected.results;
-    if (targetPage && results.length === 1 && results[0].transientBlocker && Date.now() < deadline) {
+    if (targetPage && results.length === 1 && results[0].transientBlocker && performance.now() < deadline) {
       let navigated = false;
-      const onNavigate = () => { navigated = true; };
+      const onNavigate = (frame: import('patchright').Frame) => { if (targetFrames.has(frame)) navigated = true; };
+      const assertTargetDocument = () => {
+        if (navigated || [...targetFrames].some(frame => frame.isDetached())) {
+          throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `ACTIONABILITY_FAILED: ${action}: target frame or its ancestor navigated while waiting for a loading overlay`, {
+            cause: { action, inputSent: false },
+          });
+        }
+      };
       targetPage.on('framenavigated', onNavigate);
+      targetPage.on('framedetached', onNavigate);
       try {
-        while (results.length <= 1 && (results.length === 0 || results[0].transientBlocker) && Date.now() < deadline) {
-          await new Promise<void>(resolve => setTimeout(resolve, Math.min(75, Math.max(1, deadline - Date.now()))));
-          const refreshed = await inspectCandidates(false);
-          if (navigated) throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'Page navigated while waiting for a loading overlay. No input was sent; read the current page.');
+        while (results.length <= 1 && (results.length === 0 || results[0].transientBlocker) && performance.now() < deadline) {
+          await new Promise<void>(resolve => setTimeout(resolve, Math.min(75, Math.max(1, deadline - performance.now()))));
+          assertTargetDocument();
+          const refreshed = await inspectCandidates(false).catch(error => { assertTargetDocument(); throw error; });
+          assertTargetDocument();
           if (refreshed.status !== 'inspected') {
             throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'Target document changed while waiting for a loading overlay. No input was sent.');
           }
           results = refreshed.results;
         }
         await assertCurrentUid();
+        assertTargetDocument();
       } finally {
         targetPage.off('framenavigated', onNavigate);
+        targetPage.off('framedetached', onNavigate);
       }
     }
     const normalizedAction = action.toLowerCase();
@@ -1483,17 +1522,6 @@ function browserCodeKernelMain() {
         ? normalizedAction
         : undefined;
     if (trialMethod) {
-      const locatorSelector = Reflect.get(originalCandidate, '_selector');
-      const locatorRootFrame = locatorFrame(originalCandidate);
-      const enterFrameMarker = ' >> internal:control=enter-frame >> ';
-      const frameOwnerLocators: import('patchright').Locator[] = [];
-      if (locatorRootFrame && typeof locatorSelector === 'string') {
-        let markerIndex = locatorSelector.indexOf(enterFrameMarker);
-        while (markerIndex >= 0) {
-          frameOwnerLocators.push(locatorRootFrame.locator(locatorSelector.slice(0, markerIndex)));
-          markerIndex = locatorSelector.indexOf(enterFrameMarker, markerIndex + enterFrameMarker.length);
-        }
-      }
       for (const frameElement of frameOwnerLocators) {
         const ownerActionability = await frameElement.evaluate((element, operation) => {
           const browserWindow = window as Window & {
@@ -1588,7 +1616,7 @@ function browserCodeKernelMain() {
             documentTop: scrolling?.scrollTop || window.scrollY,
           };
         }).catch(() => undefined);
-        const topPage = locatorRootFrame?.page();
+        const topPage = targetPage;
         const topPageScrollState = scrollState?.isTopDocument
           ? { left: scrollState.documentLeft, top: scrollState.documentTop }
           : await topPage?.evaluate(() => {
@@ -1626,7 +1654,7 @@ function browserCodeKernelMain() {
           await Reflect.apply(nativeTrialAction, trialCandidate, [{
             // A small sticky header can be cleared by native scrolling/retries.
             // Keep short trials for ambiguous matches and viewport blockers.
-            timeout: Math.max(1, Math.min(deadline - Date.now(), result.preserveScroll || results.length > 1
+            timeout: Math.max(1, Math.min(deadline - performance.now(), result.preserveScroll || results.length > 1
               ? browserCodePointerLookupTimeoutMs : browserCodeActionTimeoutMs)),
             trial: true,
           }]);
@@ -1665,12 +1693,16 @@ function browserCodeKernelMain() {
         ? await zeroMatchCandidateDiagnostics(originalCandidate)
         : undefined;
       const blocked = results.find(result => result.coveredBy);
+      const target = results.length === 1 ? await candidateSet.first().evaluate(targetInPage, false, {
+        timeout: browserCodePointerLookupTimeoutMs,
+      }).catch(() => undefined) : undefined;
       const reason = results.length === 1 ? results[0].reason
         : originalCount === 0 ? 'no matching element'
         : results.length === 0 ? 'no visible matching element'
         : 'expected one actionable element';
       throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `ACTIONABILITY_FAILED: ${action}: ${reason}`, { cause: {
         action, inputSent: false, matched: originalCount, candidates: results.length, actionable: actionableIndices.length,
+         ...(target ? { target } : {}),
         blocker: blocked?.coveredBy, blockerSurfaceId: blocked?.coveredBySurfaceId, activeSurfaceId: blocked?.activeSurfaceId,
         ...(zeroMatchDiagnostics ? { nearby: zeroMatchDiagnostics } : {}),
         ...(results.length > 1 ? { details: results.slice(0, 5).map(({ descriptor, reason }) => ({ descriptor, reason })) } : {}),
@@ -1679,22 +1711,84 @@ function browserCodeKernelMain() {
     return candidateSet.nth(actionableIndices[0]);
   };
 
-  const locatorCenter = async (locator: object) => {
-    const candidate = locator as {
-      boundingBox?: () => Promise<{ x: number; y: number; width: number; height: number } | null>;
-      evaluate?: <T>(
-        callback: (element: Element) => T,
-        argument?: unknown,
-        options?: { timeout?: number },
-      ) => Promise<T>;
-    };
-    await candidate.evaluate?.((element) => {
-      element.scrollIntoView({ block: 'center', inline: 'center' });
-    }, undefined, { timeout: browserCodePointerLookupTimeoutMs }).catch(() => undefined);
+  const locateActionTarget = async (locator: import('patchright').Locator) => {
+    const options = { timeout: browserCodePointerLookupTimeoutMs };
+    const target = await locator.evaluate(targetInPage, true, options).catch(() => undefined);
     // Playwright includes iframe offsets; a DOM rect is local to the target frame.
-    const rect = await candidate.boundingBox?.().catch(() => undefined);
-    if (!rect?.width || !rect.height) return undefined;
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    const rect = await nativeLocatorBoundingBox?.call(locator, options).catch(() => undefined);
+    const point = rect?.width && rect.height ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : undefined;
+    return { target, point };
+  };
+
+  const pointerMethods = ['click', 'dblclick', 'hover', 'check', 'uncheck', 'setChecked', 'tap', 'dragTo'];
+  const methodsWithValue = new Set(['dragTo', 'fill', 'type', 'press', 'selectOption', 'setInputFiles']);
+
+  const executeLocatorAction = async (
+    page: import('patchright').Page,
+    locator: import('patchright').Locator,
+    action: string,
+    method: string,
+    args: unknown[],
+  ) => {
+    // These Playwright aliases call other Locator methods. Resolve them here
+    // so the decorated methods do not open a second timeout or receipt.
+    if (method === 'clear') {
+      method = 'fill';
+      args = ['', ...args];
+    } else if (method === 'pressSequentially') {
+      method = 'type';
+    } else if (method === 'setChecked') {
+      method = args[0] ? 'check' : 'uncheck';
+      args = args.slice(1);
+    }
+    const optionsIndex = methodsWithValue.has(method) ? 1 : 0;
+    const options = args[optionsIndex] as { timeout?: number; force?: boolean; trial?: boolean; strict?: boolean } | undefined;
+    const frame = locatorFrame(locator);
+    // Match Playwright's inherited page/context timeout when the call omits it.
+    const nativeTimeout = frame && Reflect.get(frame, '_timeout');
+    const inheritedTimeout = options?.timeout === undefined && typeof nativeTimeout === 'function'
+      ? Reflect.apply(nativeTimeout, frame, [{}]) as number | { timeout?: number } : undefined;
+    const timeout = options?.timeout ?? (typeof inheritedTimeout === 'number' ? inheritedTimeout : inheritedTimeout?.timeout)
+      ?? browserCodeActionTimeoutMs;
+    if (!Number.isFinite(timeout) || timeout < 0) throw new Error(`${action} requires a finite, nonnegative timeout.`);
+    const deadline = timeout === 0 ? Infinity : performance.now() + timeout;
+    const nativeAction = nativeLocatorActions.get(method);
+    if (!nativeAction) throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `browserCode could not access native Locator.${method}().`);
+
+    const isPointerAction = pointerMethods.includes(method);
+    const forced = isPointerAction && options?.force === true;
+    const trial = isPointerAction && options?.trial === true;
+    const source = forced ? locator : await resolveActionableLocator(locator, method, deadline);
+    const callArgs = [...args];
+    let destination: BrowserCodeActionTarget | undefined;
+    if (method === 'dragTo') {
+      const target = args[0] as import('patchright').Locator;
+      if (!target || typeof target !== 'object' || locatorPage(target) !== page) {
+        throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `${action} requires a destination locator in the same page.`);
+      }
+      callArgs[0] = forced ? target : await resolveActionableLocator(target, method, deadline);
+    }
+    remainingActionTimeout(deadline, action);
+    const { target, point } = await locateActionTarget(source);
+    const pointerKind = method === 'hover' ? 'move' : method === 'dblclick' ? 'double' : 'click';
+    await moveVisibleAiPointer(page, point, pointerKind, !isPointerAction || method === 'dragTo');
+    if (method === 'dragTo') {
+      const next = await locateActionTarget(callArgs[0] as import('patchright').Locator);
+      destination = next.target;
+      await moveVisibleAiPointer(page, next.point, 'move');
+    }
+
+    if (!trial) await prepareStateChangingAction(page, action, false);
+    const { strict: _strict, ...nativeOptions } = options ?? {};
+    callArgs[optionsIndex] = { ...nativeOptions, timeout: remainingActionTimeout(deadline, action, target) };
+    // Derive the native timeout after observation and pointer updates so none
+    // of those awaits can make an expired operation send input.
+    const index = trial ? undefined : recordAction(action);
+    const result = await Reflect.apply(nativeAction, source, callArgs);
+    if (index !== undefined) {
+      await completeStateChangingAction(page, action, target ? { index, target, ...(destination ? { destination } : {}) } : undefined);
+    }
+    return result;
   };
 
   const captureCoordinateClickState = async (
@@ -1920,7 +2014,7 @@ function browserCodeKernelMain() {
       const trustedLocator = Reflect.apply(nativeFrameLocator, targetFrame, [selector]);
       const actionableLocator = await resolveActionableLocator(trustedLocator, 'fill');
       await prepareStateChangingAction(targetPage, 'credential.fill');
-      await moveVisibleAiPointer(targetPage, await locatorCenter(actionableLocator), 'click');
+      await moveVisibleAiPointer(targetPage, (await locateActionTarget(actionableLocator)).point, 'click');
       await Reflect.apply(nativeLocatorFill, actionableLocator, [credential.value]);
       await completeStateChangingAction(targetPage, 'credential.fill');
       return { filled: true, origin };
@@ -2026,6 +2120,7 @@ function browserCodeKernelMain() {
     }
     pointerDecoratedLocatorPrototypes.add(prototype);
     if (typeof locatorBoundingBox === 'function') {
+      nativeLocatorBoundingBox ||= locatorBoundingBox as import('patchright').Locator['boundingBox'];
       try {
         Object.defineProperty(prototype, 'boundingBox', {
           configurable: true,
@@ -2067,68 +2162,8 @@ function browserCodeKernelMain() {
         // Keep the native boundingBox implementation when the Playwright prototype is immutable.
       }
     }
-    const patch = (name: string, kind: 'click' | 'double' | 'move', changesState = true) => {
-      const original = Reflect.get(prototype, name);
-      if (typeof original !== 'function') return;
-      if (!nativeLocatorActions.has(name)) {
-        nativeLocatorActions.set(
-          name,
-          original as (this: object, ...args: unknown[]) => Promise<unknown>,
-        );
-      }
-      try {
-        Object.defineProperty(prototype, name, {
-          configurable: true,
-          value: async function pointerVisualizedLocatorAction(this: object, ...args: unknown[]) {
-            const forced = args.some((arg) => arg && typeof arg === 'object' && Reflect.get(arg, 'force') === true);
-            const optionsIndex = name === 'dragTo' || name === 'setChecked' ? 1 : 0;
-            const actionOptions = args[optionsIndex] as { timeout?: number } | undefined;
-            const timeout = actionOptions?.timeout;
-            const deadline = Date.now() + (typeof timeout === 'number' && timeout > 0 && Number.isFinite(timeout)
-              ? timeout : browserCodeActionTimeoutMs);
-            const targetPage = locatorPage(this);
-            let actionableLocator = this as import('patchright').Locator;
-            const executionArgs = [...args];
-            if (targetPage && activeExecution) {
-              actionableLocator = forced
-                ? this as import('patchright').Locator
-                : await resolveActionableLocator(this, name, deadline);
-              if (name === 'dragTo' && args[0] && typeof args[0] === 'object') {
-                executionArgs[0] = forced
-                  ? args[0]
-                  : await resolveActionableLocator(args[0], name, deadline);
-              }
-              if (!forced && Date.now() >= deadline) {
-                throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED,
-                  `ACTIONABILITY_FAILED: ${name}: timed out before input`, { cause: { action: name, inputSent: false } });
-              }
-              if (!forced && timeout !== 0) executionArgs[optionsIndex] = { ...actionOptions, timeout: Math.max(1, deadline - Date.now()) };
-              if (changesState) await prepareStateChangingAction(targetPage, `locator.${name}`);
-              await moveVisibleAiPointer(targetPage, await locatorCenter(actionableLocator), kind, name === 'dragTo');
-              if (name === 'dragTo' && executionArgs[0] && typeof executionArgs[0] === 'object') {
-                await moveVisibleAiPointer(targetPage, await locatorCenter(executionArgs[0]), 'move');
-              }
-            }
-            const result = await Reflect.apply(original, actionableLocator, executionArgs);
-            if (changesState) await completeStateChangingAction(targetPage, `locator.${name}`);
-            return result;
-          },
-          writable: true,
-        });
-      } catch {
-        // A future Playwright build may make this prototype immutable. Direct
-        // page.mouse actions remain visualized even when a locator cannot be decorated.
-      }
-    };
-    patch('click', 'click');
-    patch('dblclick', 'double');
-    patch('hover', 'move');
-    patch('check', 'click');
-    patch('uncheck', 'click');
-    patch('setChecked', 'click');
-    patch('tap', 'click');
-    patch('dragTo', 'click');
     for (const name of [
+      ...pointerMethods,
       'fill',
       'type',
       'press',
@@ -2152,20 +2187,14 @@ function browserCodeKernelMain() {
       try {
         Object.defineProperty(prototype, name, {
           configurable: true,
-          value: async function observedLocatorAction(this: object, ...args: unknown[]) {
+          value: async function observedLocatorAction(this: import('patchright').Locator, ...args: unknown[]) {
             if (name === 'setInputFiles' && activeExecution) {
               throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'Use attachmentVault.setInputFiles(locator, attachmentId); direct file paths and reconstructed payloads are unavailable to browserCode.');
             }
             const targetPage = locatorPage(this);
-            let actionableLocator = this as import('patchright').Locator;
-            if (targetPage && activeExecution) {
-              actionableLocator = await resolveActionableLocator(this, name);
-              await moveVisibleAiPointer(targetPage, await locatorCenter(actionableLocator), 'click');
-            }
-            if (targetPage) await prepareStateChangingAction(targetPage, `locator.${name}`);
-            const result = await Reflect.apply(original, actionableLocator, args);
-            await completeStateChangingAction(targetPage, `locator.${name}`);
-            return result;
+            return targetPage && activeExecution
+              ? executeLocatorAction(targetPage, this, `locator.${name}`, name, args)
+              : Reflect.apply(original, this, args);
           },
           writable: true,
         });
@@ -2214,101 +2243,11 @@ function browserCodeKernelMain() {
     decorateLocatorPrototype(page);
     decoratePageScreenshotPrototype(page);
     const pageRecord = page as unknown as Record<string, unknown>;
-    const patchPageAction = (
-      name: string,
-      kind: 'click' | 'double' | 'move',
-      changesState = true,
-      optionsIndex = 1,
-      targetIndices = [0],
-    ) => {
-      const original = Reflect.get(pageRecord, name);
-      if (typeof original !== 'function') return;
-      try {
-        Object.defineProperty(pageRecord, name, {
-          configurable: true,
-          value: async (...args: unknown[]) => {
-            const forced = args.some((arg) => arg && typeof arg === 'object' && Reflect.get(arg, 'force') === true);
-            const normalizedArgs = actionArgsWithMinimumTimeout(args, optionsIndex);
-            const targetLocators = new Map<number, import('patchright').Locator>();
-            if (activeExecution) {
-              for (const targetIndex of targetIndices) {
-                if (typeof normalizedArgs[targetIndex] !== 'string') continue;
-                const locator = page.locator(normalizedArgs[targetIndex] as string);
-                targetLocators.set(
-                  targetIndex,
-                  forced
-                    ? locator
-                    : await resolveActionableLocator(locator, name === 'dragAndDrop' ? 'dragTo' : name),
-                );
-              }
-              if (changesState) await prepareStateChangingAction(page, `page.${name}`);
-              const orderedTargets = targetIndices
-                .map((targetIndex) => targetLocators.get(targetIndex))
-                .filter((locator): locator is import('patchright').Locator => Boolean(locator));
-              for (const [index, locator] of orderedTargets.entries()) {
-                await moveVisibleAiPointer(
-                  page,
-                  await locatorCenter(locator),
-                  index === orderedTargets.length - 1 ? kind : 'move',
-                  name === 'dragAndDrop',
-                );
-              }
-            }
-            let result: unknown;
-            const sourceLocator = targetLocators.get(0);
-            if (activeExecution && sourceLocator) {
-              const locatorMethod = name === 'dragAndDrop' ? 'dragTo' : name;
-              const nativeLocatorAction = nativeLocatorActions.get(locatorMethod);
-              if (!nativeLocatorAction) {
-                throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `browserCode could not access the native Locator.${locatorMethod} implementation.`);
-              }
-              if (name === 'dragAndDrop') {
-                const targetLocator = targetLocators.get(1);
-                if (!targetLocator) {
-                  throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'page.dragAndDrop() requires one resolved source and target locator.');
-                }
-                const rawOptions = normalizedArgs[2];
-                const locatorOptions = rawOptions && typeof rawOptions === 'object' && !Array.isArray(rawOptions)
-                  ? { ...rawOptions as Record<string, unknown> }
-                  : rawOptions;
-                if (locatorOptions && typeof locatorOptions === 'object') {
-                  delete (locatorOptions as Record<string, unknown>).strict;
-                }
-                result = await Reflect.apply(nativeLocatorAction, sourceLocator, [
-                  targetLocator,
-                  locatorOptions,
-                ]);
-              } else {
-                const locatorArgs = normalizedArgs.slice(1).map((arg) => {
-                  if (!arg || typeof arg !== 'object' || Array.isArray(arg) || !Reflect.has(arg, 'strict')) return arg;
-                  const normalized = { ...arg as Record<string, unknown> };
-                  delete normalized.strict;
-                  return normalized;
-                });
-                result = await Reflect.apply(nativeLocatorAction, sourceLocator, locatorArgs);
-              }
-            } else {
-              result = await Reflect.apply(original, page, normalizedArgs);
-            }
-            if (changesState) await completeStateChangingAction(page, `page.${name}`);
-            return result;
-          },
-          writable: true,
-        });
-      } catch {
-        // Keep the native Playwright method when the page object is immutable.
-      }
-    };
-    patchPageAction('click', 'click');
-    patchPageAction('dblclick', 'double');
-    patchPageAction('hover', 'move');
-    patchPageAction('check', 'click');
-    patchPageAction('uncheck', 'click');
-    patchPageAction('tap', 'click');
-    patchPageAction('setChecked', 'click', true, 2);
-    patchPageAction('focus', 'click');
-    patchPageAction('dragAndDrop', 'click', true, 2, [0, 1]);
-    for (const name of ['fill', 'type', 'press', 'selectOption', 'setInputFiles', 'goto', 'reload', 'goBack', 'goForward', 'setContent']) {
+    const selectorMethods = new Set([
+      ...pointerMethods.filter(method => method !== 'dragTo'),
+      'dragAndDrop', 'focus', 'fill', 'type', 'press', 'selectOption', 'setInputFiles',
+    ]);
+    for (const name of [...selectorMethods, 'goto', 'reload', 'goBack', 'goForward', 'setContent']) {
       const original = Reflect.get(pageRecord, name);
       if (typeof original !== 'function') continue;
       try {
@@ -2316,38 +2255,25 @@ function browserCodeKernelMain() {
           configurable: true,
           value: async (...args: unknown[]) => {
             if (name === 'setContent') {
-              // Chromium can crash when document.open/write is used on an image
-              // document. Reject before changing it; preserve the source tab.
+              // Chromium cannot replace a non-HTML document with document.open/write.
               const contentType = await page.evaluate(() => document.contentType);
               if (contentType !== 'text/html') {
                 throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `UNSUPPORTED_DOCUMENT: page.setContent requires an HTML document; the current document is ${contentType}. Open a new about:blank tab with browser action=tabs, tabOperation=open, then build the preview there using absolute asset URLs. The source page was not modified.`);
               }
             }
-            const selectorAction = ['fill', 'type', 'press', 'selectOption', 'setInputFiles'].includes(name);
-            let actionableLocator: import('patchright').Locator | undefined;
-            if (activeExecution && selectorAction && typeof args[0] === 'string') {
+            const action = `page.${name}`;
+            if (activeExecution && selectorMethods.has(name) && typeof args[0] === 'string') {
               const locator = page.locator(args[0]);
-              actionableLocator = await resolveActionableLocator(locator, name);
-              await moveVisibleAiPointer(page, await locatorCenter(actionableLocator), 'click');
-            }
-            await prepareStateChangingAction(page, `page.${name}`);
-            let result: unknown;
-            if (activeExecution && actionableLocator) {
-              const nativeLocatorAction = nativeLocatorActions.get(name);
-              if (!nativeLocatorAction) {
-                throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, `browserCode could not access the native Locator.${name} implementation.`);
+              const locatorArgs = args.slice(1);
+              const method = name === 'dragAndDrop' ? 'dragTo' : name;
+              if (method === 'dragTo' && typeof locatorArgs[0] === 'string') {
+                locatorArgs[0] = page.locator(locatorArgs[0]);
               }
-              const locatorArgs = args.slice(1).map((arg) => {
-                if (!arg || typeof arg !== 'object' || Array.isArray(arg) || !Reflect.has(arg, 'strict')) return arg;
-                const normalized = { ...arg as Record<string, unknown> };
-                delete normalized.strict;
-                return normalized;
-              });
-              result = await Reflect.apply(nativeLocatorAction, actionableLocator, locatorArgs);
-            } else {
-              result = await Reflect.apply(original, page, args);
+              return executeLocatorAction(page, locator, action, method, locatorArgs);
             }
-            await completeStateChangingAction(page, `page.${name}`);
+            await prepareStateChangingAction(page, action);
+            const result = await Reflect.apply(original, page, args);
+            await completeStateChangingAction(page, action);
             return result;
           },
           writable: true,
@@ -3512,6 +3438,7 @@ export class BrowserCodeKernel {
       this.pending = {
         attemptedActions: [],
         completedActions: [],
+        recentCompletedActions: [],
         abortSignal: input.abortSignal,
         onAbort,
         requestId,
@@ -3729,6 +3656,14 @@ export class BrowserCodeKernel {
       if (typeof record.action === 'string') {
         const actions = record.completed === true ? this.pending.completedActions : this.pending.attemptedActions;
         if (actions.length < 1000) actions.push(record.action.slice(0, 200));
+        const target = record.target as BrowserCodeActionTarget | undefined;
+        if (record.completed === true && target && typeof target.control === 'string'
+          && typeof record.index === 'number' && Number.isSafeInteger(record.index) && record.index > 0) {
+          const recent = this.pending.recentCompletedActions;
+          recent.push({ index: record.index, action: record.action, target,
+            ...(record.destination ? { destination: record.destination as BrowserCodeActionTarget } : {}) });
+          if (recent.length > 12) recent.shift();
+        }
       }
       return;
     }
@@ -3813,27 +3748,30 @@ export class BrowserCodeKernel {
     // or interrupted kernel can have unreported effects and stays unknown.
     const rejectedBeforeInput = !result.ok && /(?:ACTIONABILITY_FAILED|BROWSER_INPUT_PREFLIGHT_FAILED):/.test(result.error || '')
       && pending.attemptedActions.length === 0 && pending.completedActions.length === 0;
+    const includeActionTargets = (!result.ok || browserCodeReportedFailure(result.value)) && pending.recentCompletedActions.length > 0;
     pending.resolve({ ...result,
       executionState: result.executionState || {
         status: result.ok ? 'completed' : /page crashed|target crashed/i.test(result.error || '') ? 'crashed' : 'failed', phase: 'finished',
         attemptedActions: pending.attemptedActions, completedActions: pending.completedActions,
+        ...(includeActionTargets ? { recentCompletedActions: pending.recentCompletedActions } : {}),
         outcome: result.ok ? 'returned' : rejectedBeforeInput ? 'not-started' : 'unknown', requiresStateRefresh: !result.ok, safeToRetry: false,
       }, elapsedMs: Date.now() - pending.startedAt });
   }
 
   executionProgress() {
+    const recent = this.pending?.recentCompletedActions;
     return {
       attemptedActions: [...(this.pending?.attemptedActions || [])],
       completedActions: [...(this.pending?.completedActions || [])],
+      ...(recent?.length ? { recentCompletedActions: [...recent] } : {}),
     };
   }
 
   private interrupted(reason: typeof ERROR_CODES.TIMEOUT | typeof ERROR_CODES.ABORTED | 'crashed', error: string, phase: 'startup' | 'running' = 'running'): Omit<BrowserCodeRunResult, 'elapsedMs'> {
-    const attemptedActions = this.pending?.attemptedActions || [];
-    const completedActions = this.pending?.completedActions || [];
+    const progress = this.executionProgress();
     return { ok: false, error, logs: [], aborted: reason === ERROR_CODES.ABORTED, kernelReset: { reason },
-      activity: { actions: attemptedActions, navigationChanged: false, tabChanged: false },
-      executionState: { status: reason, phase, attemptedActions, completedActions,
+      activity: { actions: progress.attemptedActions, navigationChanged: false, tabChanged: false },
+      executionState: { status: reason, phase, ...progress,
         outcome: phase === 'startup' ? 'not-started' : 'unknown', requiresStateRefresh: phase !== 'startup', safeToRetry: phase === 'startup' && reason !== ERROR_CODES.ABORTED },
     };
   }

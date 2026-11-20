@@ -593,6 +593,7 @@ type AiDomRuntime = {
   pageObservation: () => BrowserPageObservation;
   activeSurfaceElement: () => Element | undefined;
   markSurfaceInteraction: (element: Element) => void;
+  describeActionTarget: (element: Element) => import('./browser-code-runner.ts').BrowserCodeActionTarget;
   actionability: (
     element: Element,
     options?: { action?: string },
