@@ -566,9 +566,12 @@ export async function listOfficeDraftCatalog(runId: string | undefined): Promise
   return catalog.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
 }
 
-export async function listOfficeDrafts(input: { runId?: string }): Promise<FileArtifactOperationResult> {
+export async function listOfficeDrafts(input: { runId?: string; attachmentBindings?: FileAttachmentBinding[] }): Promise<FileArtifactOperationResult> {
   try {
-    const [drafts, assets] = await Promise.all([listOfficeDraftCatalog(input.runId), discoverDocumentAssets(input.runId, [])]);
+    const [drafts, assets] = await Promise.all([
+      listOfficeDraftCatalog(input.runId),
+      discoverDocumentAssets(input.runId, input.attachmentBindings ?? []),
+    ]);
     return { ok: true, actual: JSON.stringify({ kind: 'office-draft-catalog', availableAssets: assets.map(describeDocumentAsset), drafts: drafts.map((draft) => ({
       ...draft, sourceRead: { action: 'readSource', documentId: draft.documentId },
     })) }) };

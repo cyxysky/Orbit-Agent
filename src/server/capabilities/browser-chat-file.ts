@@ -56,7 +56,7 @@ function createBrowserChatFileOperations(
       ERROR_CODES.FILE_WRITE_FAILED,
     ),
     list: async () => fileOperationToCapabilityResult(
-      await workspace.listOfficeDrafts({ runId }),
+      await workspace.listOfficeDrafts({ runId, attachmentBindings: options.attachmentBindings }),
       ERROR_CODES.FILE_LIST_FAILED,
     ),
     read: async (input: FileToolInput, context: CapabilityExecutionContext) => {

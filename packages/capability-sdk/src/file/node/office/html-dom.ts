@@ -12,6 +12,7 @@ export type HtmlDocumentBlock<Style, Run> = {
   image?: { key: string; x: number; y: number; width: number; height: number };
   columnWidths?: number[];
   rowHeights?: number[];
+  headerRowCount?: number;
   rows?: Array<Array<{
     blocks: HtmlDocumentBlock<Style, Run>[];
     rect: { x: number; y: number; width: number; height: number };
@@ -25,10 +26,11 @@ export type HtmlDocumentBlock<Style, Run> = {
 
 /** Executed in Chromium by Playwright. Keep this function self-contained. */
 export function collectHtmlDocument(options: { positionedText?: boolean } = {}) {
-  const color = (value: string) => {
-    const values = value.match(/[\d.]+/g)?.map(Number);
+  const colorComponents = (value: string) => value.match(/[\d.]+/g)?.map(Number);
+  const rgb = (values: number[] | undefined) => {
     return !values || values.length < 3 || values[3] === 0 ? undefined : values.slice(0, 3).map((n) => Math.round(n).toString(16).padStart(2, '0')).join('');
   };
+  const color = (value: string) => rgb(colorComponents(value));
   const box = (element: Element) => {
     const r = element.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
@@ -64,6 +66,7 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
   };
   const style = (element: Element) => {
     const s = getComputedStyle(element);
+    const background = colorComponents(s.backgroundColor);
     let script: 'super' | 'sub' | undefined;
     let scriptFontSize: number | undefined;
     for (let ancestor: Element | null = element; ancestor; ancestor = ancestor.parentElement) {
@@ -74,7 +77,9 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
         break;
       }
     }
-    return { color: color(s.color) || '000000', background: color(s.backgroundColor), backgroundImage: s.backgroundImage !== 'none', font: s.fontFamily.split(',')[0].replace(/["']/g, ''),
+    return { color: color(s.color) || '000000', background: rgb(background),
+      backgroundTransparency: Math.round(100_000 * (1 - (background?.[3] ?? 1))) / 1000,
+      backgroundImage: s.backgroundImage !== 'none', font: s.fontFamily.split(',')[0].replace(/["']/g, ''),
       script, scriptFontSize,
       size: parseFloat(s.fontSize), bold: Number(s.fontWeight) >= 600, italic: s.fontStyle === 'italic', underline: s.textDecorationLine.includes('underline'),
       strike: s.textDecorationLine.includes('line-through') || Boolean(element.closest('s,del,strike')),
@@ -178,7 +183,9 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
       const base = { tag, rect: box(element), style: style(element), runs: runs(element), paintOrder: paintOrder(element) };
       if (tag === 'img' || tag === 'svg') { result.push({ ...base, kind: 'image', image: visual(element), runs: [] }); return; }
       if (tag === 'table') {
-        const tableRows = Array.from((element as HTMLTableElement).rows);
+        const table = element as HTMLTableElement;
+        const tableRows = Array.from(table.rows);
+        const headerRowCount = table.tHead && getComputedStyle(table.tHead).display === 'table-header-group' ? table.tHead.rows.length : 0;
         const rows = tableRows.map(row => {
           const rowsRemaining = (row.parentElement as HTMLTableSectionElement).rows.length - row.sectionRowIndex;
           return Array.from(row.cells).map(cell => {
@@ -187,15 +194,27 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
               rowspan: Math.min(rowsRemaining, cell.rowSpan || rowsRemaining), style: style(cell) };
           });
         });
-        result.push({ ...base, kind: 'table', rows, runs: [], rowHeights: tableRows.map(row => box(row).height),
+        result.push({ ...base, kind: 'table', rows, runs: [], headerRowCount, rowHeights: tableRows.map(row => box(row).height),
           columnWidths: tableColumns(rows, base.rect, getComputedStyle(element).direction === 'rtl') });
         return;
       }
       const isParagraph = /^(h[1-6]|p|li|pre|blockquote|dt|dd)$/.test(tag) || !Array.from(element.children).some((child) => !['inline', 'inline-block'].includes(getComputedStyle(child).display) && !['IMG', 'SVG', 'BR'].includes(child.tagName.toUpperCase()));
       if (isParagraph) {
         if (base.runs.some((run) => run.text.trim())) {
-          let level = -1; for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) if (['UL', 'OL'].includes(ancestor.tagName)) level++;
-          const list = tag === 'li' ? { ordered: element.parentElement?.tagName === 'OL', level: Math.max(0, level), index: Array.from(element.parentElement!.children).indexOf(element) + Number(element.parentElement?.getAttribute('start') || 1) } : undefined;
+          let list: Block['list'];
+          const css = tag === 'li' ? getComputedStyle(element) : undefined;
+          if (css?.display.includes('list-item') && css.listStyleType !== 'none' && element.parentElement) {
+            const parent = element.parentElement;
+            let level = -1;
+            for (let ancestor: HTMLElement | null = parent; ancestor; ancestor = ancestor.parentElement) {
+              if (['UL', 'OL'].includes(ancestor.tagName)) level++;
+            }
+            list = {
+              ordered: parent.tagName === 'OL',
+              level: Math.max(0, level),
+              index: Array.from(parent.children).indexOf(element) + Number(parent.getAttribute('start') || 1),
+            };
+          }
           result.push({ ...base, kind: 'paragraph', list });
         }
         for (const child of Array.from(element.children)) if (['IMG', 'SVG', 'UL', 'OL'].includes(child.tagName.toUpperCase())) add(child);

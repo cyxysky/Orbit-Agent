@@ -61,23 +61,33 @@ function wordBlocks(blocks: HtmlBlock[], assets: Assets, maxWidth = 640, maxHeig
         edge += width * scale * 15;
         return Math.max(1, Math.round(edge) - left);
       });
+      const rows = (block.rows || []).map((row, index) => {
+        // Chromium measures the entire row, including cell padding. The reopened
+        // Writer layout adds the cell margins to the native minimum row height.
+        const verticalPadding = Math.max(0, ...row.map(cell => cell.style.padding[0] + cell.style.padding[2]));
+        const minimumHeight = Math.round(((block.rowHeights?.[index] ?? 0) - verticalPadding) * 15);
+        return new TableRow({ cantSplit: true,
+          tableHeader: index < (block.headerRowCount ?? 0) ? true : undefined,
+          height: minimumHeight > 0 ? { value: minimumHeight, rule: HeightRule.ATLEAST } : undefined,
+          children: row.map((cell) => {
+            const content = wordBlocks(cell.blocks, assets, Math.min(maxWidth, cell.width * scale), maxHeight);
+            return new TableCell({ columnSpan: cell.colspan, rowSpan: cell.rowspan, width: { size: Math.max(1, Math.round(cell.width * scale * 15)), type: WidthType.DXA },
+              shading: cell.style.background ? { type: ShadingType.CLEAR, fill: cell.style.background } : undefined,
+              borders: wordBorders(tableCellStyle(block, cell)),
+              verticalAlign: cell.style.verticalAlign === 'middle' ? VerticalAlign.CENTER
+                : cell.style.verticalAlign === 'bottom' ? VerticalAlign.BOTTOM : VerticalAlign.TOP,
+              margins: { top: Math.round(cell.style.padding[0] * 15), right: Math.round(cell.style.padding[1] * 15),
+                bottom: Math.round(cell.style.padding[2] * 15), left: Math.round(cell.style.padding[3] * 15) },
+              children: content.length ? content : [new Paragraph('')],
+            });
+          }),
+        });
+      });
       return [new Table({ borders: { ...wordBorders(block.style), insideHorizontal: { style: BorderStyle.NIL }, insideVertical: { style: BorderStyle.NIL } },
         width: { size: Math.round(Math.min(maxWidth, block.rect.width) * 15), type: WidthType.DXA },
         ...(columnWidths ? { columnWidths, layout: TableLayoutType.FIXED } : {}),
-        rows: (block.rows || []).map((row, index) => new TableRow({ cantSplit: true,
-          height: block.rowHeights?.[index] ? { value: Math.round(block.rowHeights[index] * 15), rule: HeightRule.ATLEAST } : undefined,
-          children: row.map((cell) => {
-        const content = wordBlocks(cell.blocks, assets, Math.min(maxWidth, cell.width * scale), maxHeight);
-        return new TableCell({ columnSpan: cell.colspan, rowSpan: cell.rowspan, width: { size: Math.max(1, Math.round(cell.width * scale * 15)), type: WidthType.DXA },
-          shading: cell.style.background ? { type: ShadingType.CLEAR, fill: cell.style.background } : undefined,
-          borders: wordBorders(tableCellStyle(block, cell)),
-          verticalAlign: cell.style.verticalAlign === 'middle' ? VerticalAlign.CENTER
-            : cell.style.verticalAlign === 'bottom' ? VerticalAlign.BOTTOM : VerticalAlign.TOP,
-          margins: { top: Math.round(cell.style.padding[0] * 15), right: Math.round(cell.style.padding[1] * 15),
-            bottom: Math.round(cell.style.padding[2] * 15), left: Math.round(cell.style.padding[3] * 15) },
-          children: content.length ? content : [new Paragraph('')],
-        });
-      }) })) })];
+        rows,
+      })];
     }
     const children = block.runs.flatMap<TextRun | ExternalHyperlink>((run) => {
       const pieces = run.text.split('\n');
@@ -109,7 +119,8 @@ function writeSlides(model: HtmlDocumentModel, assets: Assets) {
   deck.defineLayout({ name: 'HTML', width: first.width / 96, height: first.height / 96 }); deck.layout = 'HTML'; deck.title = model.title;
   for (const surface of model.slides) {
     if (Math.abs(surface.rect.width - first.width) > 1 || Math.abs(surface.rect.height - first.height) > 1) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'All HTML slides must have the same dimensions.');
-    const slide = deck.addSlide(); slide.background = { color: surface.style.background || 'FFFFFF' };
+    const slide = deck.addSlide();
+    slide.background = { color: surface.style.backgroundTransparency ? 'FFFFFF' : surface.style.background || 'FFFFFF' };
     const geometry = (rect: HtmlBlock['rect']) => ({ x: (rect.x - surface.rect.x) / 96, y: (rect.y - surface.rect.y) / 96, w: rect.width / 96, h: rect.height / 96 });
     const layers: Array<{ order: number[]; draw: () => void }> = [];
     const place = (order: number[] | undefined, draw: () => void) => { layers.push({ order: order || [3], draw }); };
@@ -120,7 +131,7 @@ function writeSlides(model: HtmlDocumentModel, assets: Assets) {
         return;
       }
       if (decoration.style.background) slide.addShape(decoration.style.radius ? deck.ShapeType.roundRect : deck.ShapeType.rect, { ...g, rectRadius: decoration.style.radius / 96,
-        fill: { color: decoration.style.background }, line: { transparency: 100 } });
+        fill: { color: decoration.style.background, transparency: decoration.style.backgroundTransparency }, line: { transparency: 100 } });
       const edges = [{ x: g.x, y: g.y, w: g.w, h: 0 }, { x: g.x + g.w, y: g.y, w: 0, h: g.h }, { x: g.x, y: g.y + g.h, w: g.w, h: 0 }, { x: g.x, y: g.y, w: 0, h: g.h }];
       decoration.style.borders.forEach((width, index) => {
         if (width) slide.addShape(deck.ShapeType.line, { ...edges[index], line: { color: decoration.style.borderColors[index], width: width * 0.75 } });
@@ -242,7 +253,7 @@ export async function generateHtmlOfficeDocument(input: {
       browser = await chromium.launch({ ...managedChromiumOptions(), headless: true }); abortSignal.throwIfAborted();
       const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: 'block', viewport: { width: 1280, height: 900 } });
       const assetsRoot = await realpath(input.assetsPath || temporary);
-      const failedResources: string[] = [];
+      const failedResources = new Set<string>();
       await context.route('**/*', async (route) => {
         const url = new URL(route.request().url());
         if (url.origin === 'https://document.local' && url.pathname === '/document.html') return route.fulfill({ body: source, contentType: 'text/html; charset=utf-8' });
@@ -256,9 +267,31 @@ export async function generateHtmlOfficeDocument(input: {
           const contentType = types[path.extname(candidate).toLowerCase()];
           if (!contentType) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Unsupported resource');
           await route.fulfill({ body: await readFile(candidate), contentType });
-        } catch { failedResources.push(url.pathname); await route.abort(); }
+        } catch { failedResources.add(url.pathname); await route.abort(); }
       });
       const page = await context.newPage();
+      const waitForAssets = async (assetPage: typeof page) => {
+        const images = await assetPage.evaluate(async () => {
+          document.documentElement.getBoundingClientRect();
+          await document.fonts.ready;
+          const elements = Array.from(document.images);
+          const decoded = await Promise.allSettled(elements.map(img => img.decode()));
+          return decoded.flatMap((result, index) => {
+            if (result.status === 'fulfilled') return [];
+            const image = elements[index];
+            const source = image.currentSrc || image.src;
+            const url = source ? new URL(source, document.baseURI) : undefined;
+            return [url && ['http:', 'https:'].includes(url.protocol) ? url.pathname : `image ${index + 1}`];
+          });
+        });
+        if (failedResources.size) {
+          throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED,
+            `HTML resources unavailable: ${[...failedResources].slice(0, 10).join(', ')}. Use the exact assetName from file(action=list).availableAssets for local resources.`);
+        }
+        if (images.length) {
+          throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `HTML images could not be decoded: ${images.slice(0, 10).join(', ')}.`);
+        }
+      };
       await page.goto('https://document.local/document.html', { waitUntil: 'load', timeout: 30000 });
       const printLayout = extension === '.pptx' ? undefined : await (async () => {
         await page.emulateMedia({ media: 'print' });
@@ -269,12 +302,7 @@ export async function generateHtmlOfficeDocument(input: {
         await page.setViewportSize({ width: layout.width, height: layout.height });
         return layout;
       })();
-      await page.evaluate(async () => {
-        document.documentElement.getBoundingClientRect();
-        await document.fonts.ready;
-        await Promise.all(Array.from(document.images).map(img => img.decode()));
-      });
-      if (failedResources.length) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `HTML resources unavailable; use downloaded local assets: ${failedResources.slice(0, 10).join(', ')}`);
+      await waitForAssets(page);
       const assets: Assets = new Map();
       if (extension === '.pdf') {
         const { issues } = await page.evaluate(inspectHtmlPrintLayout, {});
@@ -295,11 +323,10 @@ export async function generateHtmlOfficeDocument(input: {
             const style = document.createElement('style'); style.textContent = fonts; document.head.append(style);
             document.body.innerHTML = html;
           }, paint);
-          await assetPage.evaluate(async () => { await document.fonts.ready; await Promise.all(Array.from(document.images).map((img) => img.decode())); });
+          await waitForAssets(assetPage);
           assets.set(asset.key, await assetPage.locator('body > :first-child').screenshot({ type: 'png', omitBackground: true }));
         }
         await assetPage.close();
-        if (failedResources.length) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `HTML asset resources unavailable: ${failedResources.slice(0, 10).join(', ')}`);
         await input.onProgress?.({ phase: 'html-convert', message: `Converting HTML to ${extension}` });
         if (extension === '.docx') {
           const layout = printLayout!;

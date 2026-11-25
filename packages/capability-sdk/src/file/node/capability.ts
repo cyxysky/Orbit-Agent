@@ -171,7 +171,7 @@ export async function createNodeFileOperations(
 
   const file: FileCapabilityRuntimeOperations['file'] = {
     list: async () => fileOperationToCapabilityResult(
-      await (await getWorkspace()).listOfficeDrafts({ runId }),
+      await (await getWorkspace()).listOfficeDrafts({ runId, attachmentBindings }),
       ERROR_CODES.FILE_LIST_FAILED,
     ),
     readSource: async (input, context) => fileOperationToCapabilityResult(await (await getWorkspace()).readUnoDraft({
