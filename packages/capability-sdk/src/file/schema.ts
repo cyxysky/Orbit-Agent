@@ -32,6 +32,8 @@ const fileToolShape = {
     .describe('Required for plan. Optional for unoApi/jsApi: choose word/spreadsheet/presentation to read that API without a documentId; omit both to get the document-type index. Common Office extension aliases are normalized before validation.'),
   operation: z.enum(['create', 'modify']).optional()
     .describe('For plan: create a new document or modify an attached existing Office document.'),
+  layoutMode: z.enum(['editable', 'fixed']).optional()
+    .describe('For plan: choose fixed for a new .docx/.pptx with browser-faithful pages embedded as lossless images. The pages are image objects; edit the HTML source to change their contents. The default editable mode produces native Office content.'),
   sourceAttachmentId: z.string().max(160).optional()
     .describe('For operation=modify: exact attachment id of the existing Office file.'),
   intent: z.string().max(8_000).optional()

@@ -8,9 +8,11 @@ import path from 'node:path';
 import os from 'node:os';
 import { CapabilityTaskQueue } from '../../../index.ts';
 import { assertHtmlOfficeSource } from '../../office/html.ts';
-import type { OfficeDocumentKind } from '../../office/types.ts';
+import type { OfficeDocumentKind, OfficeLayoutMode } from '../../office/types.ts';
 import { collectHtmlDocument, serializeHtmlAsset, inspectHtmlPrintLayout, type HtmlBlock, type HtmlDocumentModel } from './html-dom.ts';
 import { CodedError, ERROR_CODES } from '../../../errors.ts';
+import { prepareFixedSlidePages, writeFixedHtmlOffice } from './html-fixed.ts';
+import { renderPdfPage, withPdfDocument } from '../pdf.ts';
 
 
 const queue = new CapabilityTaskQueue({ concurrency: 2, maxQueued: 16, queueTimeoutMs: 120000 });
@@ -231,6 +233,7 @@ async function packHtmlSlides(deck: PptxGenJS) {
 
 export async function generateHtmlOfficeDocument(input: {
   sourceCode?: string; sourcePath?: string; fileName: string; documentType: OfficeDocumentKind; assetsPath?: string;
+  layoutMode?: OfficeLayoutMode;
   outputPath?: string; previewPath?: string; abortSignal?: AbortSignal;
   onProgress?: (progress: { phase: string; message: string; current?: number; total?: number }) => void | Promise<void>;
 }) {
@@ -238,6 +241,7 @@ export async function generateHtmlOfficeDocument(input: {
   const source = input.sourceCode ?? await readFile(input.sourcePath!, 'utf8'); assertHtmlOfficeSource(source);
   const extension = path.extname(input.fileName).toLowerCase();
   if (!['.pdf', '.docx', '.pptx'].includes(extension)) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'HTML generation supports PDF, DOCX and PPTX. XLSX uses the JavaScript spreadsheet engine.');
+  const fixed = input.layoutMode === 'fixed' && (extension === '.docx' || extension === '.pptx');
   return queue.run(async (signal) => {
     const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(180000)]);
     const temporary = await mkdtemp(path.join(os.tmpdir(), 'webpilot-html-'));
@@ -293,22 +297,39 @@ export async function generateHtmlOfficeDocument(input: {
         }
       };
       await page.goto('https://document.local/document.html', { waitUntil: 'load', timeout: 30000 });
+      if (extension !== '.pptx' || fixed) await page.emulateMedia({ media: 'print' });
       const printLayout = extension === '.pptx' ? undefined : await (async () => {
-        await page.emulateMedia({ media: 'print' });
         const layout = await page.evaluate(inspectHtmlPrintLayout, {
-          measureOnly: true, fallbackMargin: extension === '.docx' ? 20 * 96 / 25.4 : undefined,
+          measureOnly: true, fallbackMargin: extension === '.docx' && !fixed ? 20 * 96 / 25.4 : undefined,
         });
         if (layout.issues.length) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `HTML_PRINT_LAYOUT_INVALID: ${layout.issues.join(' ')}`);
         await page.setViewportSize({ width: layout.width, height: layout.height });
         return layout;
       })();
       await waitForAssets(page);
+      let expectedPages: number | undefined;
+      if (fixed && extension === '.pptx') {
+        const layout = await page.evaluate(prepareFixedSlidePages);
+        if ('error' in layout) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, layout.error!);
+        expectedPages = layout.pageCount;
+        await page.setViewportSize({ width: Math.ceil(layout.width), height: Math.ceil(layout.height) });
+        await waitForAssets(page);
+      }
       const assets: Assets = new Map();
-      if (extension === '.pdf') {
+      let fixedLayout: Awaited<ReturnType<typeof writeFixedHtmlOffice>> | undefined;
+      if (extension === '.pdf' || fixed) {
         const { issues } = await page.evaluate(inspectHtmlPrintLayout, {});
         if (issues.length) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `HTML_PRINT_LAYOUT_INVALID: ${issues.slice(0, 8).join(' ')}`);
-        await page.pdf({ path: outputPath, format: 'A4', printBackground: true, preferCSSPageSize: true });
-        if (path.resolve(outputPath) !== path.resolve(previewPath)) await copyFile(outputPath, previewPath);
+        const pdf = await page.pdf({ path: extension === '.pdf' ? outputPath : undefined,
+          format: 'A4', printBackground: true, preferCSSPageSize: true });
+        if (extension === '.pdf') {
+          if (path.resolve(outputPath) !== path.resolve(previewPath)) await copyFile(outputPath, previewPath);
+        } else {
+          fixedLayout = await writeFixedHtmlOffice({
+            pdf, outputPath, extension: extension as '.docx' | '.pptx', expectedPages, title: await page.title(), signal: abortSignal,
+            onPage: (current, total) => input.onProgress?.({ phase: 'fixed-layout', message: 'Embedding fixed-layout pages', current, total }),
+          });
+        }
       } else {
         const model = await page.evaluate(collectHtmlDocument, { positionedText: extension === '.pptx' });
         if (!model.blocks.length) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'HTML contains no visible document content.');
@@ -344,17 +365,28 @@ export async function generateHtmlOfficeDocument(input: {
           }] });
           await writeFile(outputPath, await Packer.toBuffer(doc), { signal: abortSignal });
         } else await writeFile(outputPath, await packHtmlSlides(writeSlides(model, assets)), { signal: abortSignal });
+      }
+      if (extension !== '.pdf') {
         await input.onProgress?.({ phase: 'reopen', message: 'Reopening the generated Office file for preview' });
         const { exportGeneratedOfficePreview } = await import('./uno.ts');
         if (!await exportGeneratedOfficePreview({ absolutePath: outputPath, extension, previewPath,
-          documentType: input.documentType, abortSignal, onProgress: input.onProgress })) {
+          documentType: input.documentType, losslessImages: fixed, abortSignal, onProgress: input.onProgress })) {
           throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'LibreOffice is required to reopen and preview HTML-generated Office files.');
+        }
+        if (fixedLayout) {
+          const pageCount = await withPdfDocument(await readFile(previewPath), async pdf => pdf.numPages, { signal: abortSignal });
+          if (pageCount !== fixedLayout.pageCount) {
+            throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED,
+              `Office reopened ${pageCount} pages, expected ${fixedLayout.pageCount} Chromium pages.`);
+          }
         }
       }
       abortSignal.throwIfAborted();
       return { buffer: input.outputPath ? undefined : await readFile(outputPath), outputPath,
         previewPdf: input.previewPath ? undefined : await readFile(previewPath), previewPath,
-        report: { generator: 'html', sourceLanguage: 'html', requestedExtension: extension, authoredExtension: extension, convertedToPdf: extension === '.pdf', visualAssets: assets.size } };
+        report: { generator: 'html', sourceLanguage: 'html', requestedExtension: extension, authoredExtension: extension,
+          convertedToPdf: extension === '.pdf', visualAssets: fixedLayout?.pageCount ?? assets.size,
+          ...(fixedLayout ? { layoutMode: 'fixed', ...fixedLayout } : {}) } };
     } finally {
       abortSignal.removeEventListener('abort', stop); await browser?.close().catch(() => undefined);
       await rm(temporary, { recursive: true, force: true });
@@ -366,6 +398,7 @@ export function htmlOfficeRuntimeSource() {
   return [
     `const ERROR_CODES = ${JSON.stringify(ERROR_CODES)};`,
     `const CodedError = ${CodedError.toString()};`,
-    ...[assertHtmlOfficeSource, collectHtmlDocument, serializeHtmlAsset, inspectHtmlPrintLayout, alignment, tableCellStyle, wordBorders, wordBlocks, writeSlides, packHtmlSlides, generateHtmlOfficeDocument].map((fn) => fn.toString()),
+    ...[assertHtmlOfficeSource, collectHtmlDocument, serializeHtmlAsset, inspectHtmlPrintLayout, alignment, tableCellStyle, wordBorders, wordBlocks, writeSlides, packHtmlSlides,
+      prepareFixedSlidePages, renderPdfPage, writeFixedHtmlOffice, generateHtmlOfficeDocument].map((fn) => fn.toString()),
   ].join('\n');
 }

@@ -487,6 +487,7 @@ async function exportUnoPdfPreview(input: {
   absolutePath: string;
   previewPath: string;
   documentType: OfficeDocumentKind;
+  losslessImages?: boolean;
   abortSignal?: AbortSignal;
   onProgress?: Parameters<typeof runWorker>[0]['onProgress'];
 }): Promise<boolean> {
@@ -502,6 +503,7 @@ async function exportUnoPdfPreview(input: {
         await runWorker({
           executable: python,
           args: [worker, '--preview-input', input.absolutePath, '--preview', input.previewPath,
+            ...(input.losslessImages ? ['--lossless-preview-images'] : []),
             '--document-type', input.documentType, '--soffice', soffice,
             '--profile', path.join(host.directory, 'preview-profile'), '--uno-pipe', host.pipeName],
           libreOfficeProgramDirectory: path.dirname(soffice),
@@ -524,6 +526,7 @@ export async function exportGeneratedOfficePreview(input: {
   extension: string;
   previewPath: string;
   documentType: OfficeDocumentKind;
+  losslessImages?: boolean;
   abortSignal?: AbortSignal;
   runtime?: LibreOfficeRuntimeOptions;
   onProgress?: Parameters<typeof exportUnoPdfPreview>[0]['onProgress'];
@@ -534,6 +537,7 @@ export async function exportGeneratedOfficePreview(input: {
     sourceExtension: input.extension,
     targetExtension: '.pdf',
     targetPath: input.previewPath,
+    losslessPdfFilter: input.losslessImages ? (input.documentType === 'word' ? 'writer_pdf_Export' : 'impress_pdf_Export') : undefined,
     abortSignal: input.abortSignal,
     runtime: input.runtime,
   });

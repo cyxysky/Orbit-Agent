@@ -27,6 +27,7 @@ export type ArtifactToolPayload = {
   sourceUrl?: string;
   documentId?: string;
   generator?: string;
+  layoutMode?: OfficeDocumentDraft['layoutMode'];
   operation?: string;
   sourceCharacters?: number;
   cacheHit?: boolean;
@@ -401,6 +402,7 @@ export function formatFileArtifactResult(toolName: string, actual?: string, opti
         kind: payload.kind, documentId: payload.documentId, fileName: payload.fileName,
         documentType: payload.documentType, operation: payload.operation || 'create',
         generator: payload.generator || 'uno', sourceCharacters: payload.sourceCharacters || 0,
+        layoutMode: payload.layoutMode,
         sourceFileName: payload.sourceFileName, sourceDocument: payload.sourceDocument,
         sourceGuidance: payload.sourceGuidance,
         design: payload.design,
@@ -444,6 +446,7 @@ export function formatFileArtifactResult(toolName: string, actual?: string, opti
       targetLine,
       payload.url && payload.url !== target ? `Open: ${payload.url}` : '',
       typeof payload.bytes === 'number' ? `size=${payload.bytes} bytes` : '',
+      payload.layoutMode === 'fixed' ? 'Fixed layout: edit the HTML source to change page contents.' : '',
       payload.kind === 'download' && /\.(?:png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(fileName)
         ? `Asset identity is NOT verified by its filename or a successful download. Before placing it, call readContent with artifactId=${payload.artifactId}, includeVisuals=true, and inspect the pixels. Verify subject/brand and aspect ratio; never label a generic or unrelated image as the requested product.`
         : payload.kind === 'download' && /\.pdf$/i.test(fileName)

@@ -9633,6 +9633,7 @@ def main():
     parser.add_argument('--read-selection')
     parser.add_argument('--read-result')
     parser.add_argument('--preview-input')
+    parser.add_argument('--lossless-preview-images', action='store_true')
     parser.add_argument('--output')
     parser.add_argument('--preview')
     parser.add_argument('--assets')
@@ -9680,9 +9681,13 @@ def main():
             ))
             if document is None or not document.supportsService(expected_service(args.document_type)):
                 raise ValueError(f'LibreOffice could not reopen the generated document as {args.document_type}')
-            document.storeToURL(preview.as_uri(), (
-                property_value('FilterName', PDF_FILTERS[args.document_type]), property_value('Overwrite', True),
-            ))
+            properties = [property_value('FilterName', PDF_FILTERS[args.document_type]), property_value('Overwrite', True)]
+            if args.lossless_preview_images:
+                properties.append(property_value('FilterData', uno.Any('[]com.sun.star.beans.PropertyValue', (
+                    property_value('UseLosslessCompression', True),
+                    property_value('ReduceImageResolution', False),
+                ))))
+            document.storeToURL(preview.as_uri(), tuple(properties))
             if not preview.is_file() or preview.stat().st_size < 64:
                 raise RuntimeError('LibreOffice could not export a PDF preview')
             print(json.dumps({'bytes': preview.stat().st_size}))

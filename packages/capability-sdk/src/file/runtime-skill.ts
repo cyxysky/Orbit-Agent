@@ -160,6 +160,7 @@ type FileInput =
         avoid?: string[] | string; // same limits as preserve
       };
       sourceAttachmentId?: string; // required when operation is modify
+      layoutMode?: "editable" | "fixed"; // fixed creates a visually faithful DOCX/PPTX from static HTML
     }
   | {
       action: "unoApi";
@@ -237,6 +238,8 @@ ${fileDiagramReferenceRouting}
 
 For generator=javascript, prefer body using the provided ExcelJS workbook; advanced program uses createDocument(job) and job.ExcelJS.
 For generator=html, prefer body containing an HTML fragment; program accepts complete HTML. Follow plan.sourceGuidance and query jsApi only for additional features. DOCX uses semantic Word paragraphs/tables; PPTX uses one explicitly sized section[data-slide] per slide with native editable text/tables/shapes; PDF prints HTML/CSS directly. Use local downloaded images or inline SVG for artwork, not whole-slide screenshots. Arbitrary browser CSS is not a lossless Office layout format. Read the returned conversion limitations before authoring.
+
+Use plan(layoutMode="fixed") for a new DOCX or PPTX when preserving the full HTML print layout matters more than editing text and tables within Office. The SDK embeds each Chromium page as one lossless full-page image and reopens the result for verification. Edit the HTML draft when the page content needs to change. Use layoutMode="editable" for native Office content.
 
 HTML drafts use readSource and exact edit replacements against .html source, then render and visual QA. Do not use createDocument, UNO, or JavaScript/Python source-unit markers in HTML. XLSX formulas and worksheets keep the original ExcelJS path.
 

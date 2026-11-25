@@ -5,6 +5,7 @@ import type {
 } from '../index.ts';
 import type {
   OfficeDocumentKind,
+  OfficeLayoutMode,
   OfficeDesignBrief,
   OfficeVisualQaCheckStatus,
   OfficeVisualQaDeckChecks,
@@ -55,6 +56,7 @@ export type FileToolInput = {
   content?: string;
   documentType?: FileDocumentType;
   operation?: FileOperation;
+  layoutMode?: OfficeLayoutMode;
   sourceAttachmentId?: string;
   intent?: string;
   design?: OfficeDesignBrief;

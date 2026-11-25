@@ -2,6 +2,7 @@
 export type OfficeCellValue = string | number | boolean | null;
 
 export type OfficeDocumentKind = 'presentation' | 'spreadsheet' | 'word';
+export type OfficeLayoutMode = 'editable' | 'fixed';
 
 /** Authoring decisions, not a claim that the rendered artifact passed design review. */
 export type OfficeDesignBrief = {
@@ -76,6 +77,7 @@ export type OfficeDocumentDraft = {
   operation?: 'create' | 'modify';
   /** Program runtime selected when the workspace is planned. Existing-file modification always uses UNO. */
   generator?: 'javascript' | 'uno' | 'html';
+  layoutMode?: OfficeLayoutMode;
   /** Digest of the most recently delivered executable facade module. */
   unoApiCatalogDigest?: string;
   /** First module delivery time. */

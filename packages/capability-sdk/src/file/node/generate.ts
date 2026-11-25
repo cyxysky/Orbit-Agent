@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { stat } from 'node:fs/promises';
 import { fileFormatForExtension, generatedFileExtensions, normalizedFileExtension } from '../formats.ts';
-import type { OfficeCellValue, OfficeDocumentKind } from '../office/types.ts';
+import type { OfficeCellValue, OfficeDocumentKind, OfficeLayoutMode } from '../office/types.ts';
 import { generateUnoProgramDocument } from './office/uno.ts';
 import { CodedError, ERROR_CODES } from '../../errors.ts';
 
@@ -87,11 +87,22 @@ export function supportedGeneratedFileExtension(fileName: string) {
   return format?.canGenerate ? format.extension : undefined;
 }
 
+function resolveOfficeGenerator(extension: string, configured: 'javascript' | 'uno' | 'html' = 'javascript', layoutMode?: OfficeLayoutMode) {
+  if (layoutMode === 'fixed') {
+    if (extension !== '.docx' && extension !== '.pptx') {
+      throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'layoutMode=fixed requires a .docx or .pptx target.');
+    }
+    return 'html';
+  }
+  return configured === 'javascript' && extension !== '.xlsx' ? 'html' : configured;
+}
+
 export async function generateFileBuffer(input: GeneratedFileInput & {
   program?: string;
   programPath?: string;
   assetsPath?: string;
   generator?: 'javascript' | 'uno' | 'html';
+  layoutMode?: OfficeLayoutMode;
   requiredSourceAssetName?: string;
   abortSignal?: AbortSignal;
 }): Promise<GeneratedFileOutput> {
@@ -108,10 +119,9 @@ export async function generateFileBuffer(input: GeneratedFileInput & {
   if ('blocks' in input) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Structured Office generation has been removed. Use body or program through the file workspace, or program/programPath here.');
   if (!input.program?.trim() && !input.programPath) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Office document generation requires program or programPath.');
   validateOfficeTarget(input, extension);
-  const configured = input.generator || 'javascript';
-  const generator = configured === 'javascript' && extension !== '.xlsx' ? 'html' : configured;
+  const generator = resolveOfficeGenerator(extension, input.generator, input.layoutMode);
   const source = input.programPath ? { sourcePath: input.programPath } : { sourceCode: input.program };
-  const generated = generator === 'html' ? await (await import('./office/html.ts')).generateHtmlOfficeDocument({ ...source, fileName: path.basename(input.fileName), documentType: input.documentType, assetsPath: input.assetsPath, abortSignal: input.abortSignal }) : generator === 'javascript' ? await (await import('./office/javascript.ts')).generateOfficeJsProgramDocument({
+  const generated = generator === 'html' ? await (await import('./office/html.ts')).generateHtmlOfficeDocument({ ...source, fileName: path.basename(input.fileName), documentType: input.documentType, assetsPath: input.assetsPath, abortSignal: input.abortSignal, layoutMode: input.layoutMode }) : generator === 'javascript' ? await (await import('./office/javascript.ts')).generateOfficeJsProgramDocument({
     ...source,
     fileName: path.basename(input.fileName),
     documentType: input.documentType,
@@ -139,6 +149,7 @@ export async function generateFileToPaths(input: Pick<GeneratedFileInput, 'docum
   previewPath: string;
   assetsPath?: string;
   generator?: 'javascript' | 'uno' | 'html';
+  layoutMode?: OfficeLayoutMode;
   requiredSourceAssetName?: string;
   abortSignal?: AbortSignal;
   onProgress?: (progress: { phase: string; message: string; current?: number; total?: number }) => void | Promise<void>;
@@ -148,11 +159,10 @@ export async function generateFileToPaths(input: Pick<GeneratedFileInput, 'docum
   if (!extension || generatedTextExtensions.has(extension)) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Path-based generation requires an Office or PDF target.');
   validateOfficeTarget(input, extension);
   if (!input.programPath?.trim()) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Path-based generation requires programPath.');
-  const configured = input.generator || 'javascript';
-  const generator = configured === 'javascript' && extension !== '.xlsx' ? 'html' : configured;
+  const generator = resolveOfficeGenerator(extension, input.generator, input.layoutMode);
   const source = { sourcePath: input.programPath };
   const generated = generator === 'html'
-    ? await (await import('./office/html.ts')).generateHtmlOfficeDocument({ ...source, fileName: path.basename(input.fileName), documentType: input.documentType, assetsPath: input.assetsPath, abortSignal: input.abortSignal, outputPath: input.outputPath, previewPath: input.previewPath, onProgress: input.onProgress })
+    ? await (await import('./office/html.ts')).generateHtmlOfficeDocument({ ...source, fileName: path.basename(input.fileName), documentType: input.documentType, assetsPath: input.assetsPath, abortSignal: input.abortSignal, outputPath: input.outputPath, previewPath: input.previewPath, onProgress: input.onProgress, layoutMode: input.layoutMode })
     : generator === 'javascript'
     ? await (await import('./office/javascript.ts')).generateOfficeJsProgramDocument({
         ...source,

@@ -8,6 +8,16 @@ export async function officeAuthoringGuidance(draft: OfficeDocumentDraft) {
   const existingSource = Boolean(draft.program?.trim());
   const starterAllowed = !existingSource && draft.operation !== 'modify';
   const nextAction = { action: existingSource ? 'readSource' : 'generate', documentId: draft.documentId };
+  if (draft.layoutMode === 'fixed') return {
+    sourceLanguage: 'html', preferredInput: 'program', layoutMode: draft.layoutMode,
+    rules: [
+      'Submit static HTML and CSS with body or a complete document in program. Chromium lays out and prints the pages. The Office file stores each page as one lossless, full-page image. Edit the HTML source to change page contents.',
+      'For PPTX, use one top-level section[data-slide] per slide with equal explicit dimensions. The SDK prints one page per section. Keep each slide inside its canvas.',
+      'For DOCX, use CSS @page sizes, margins and break rules. Chromium paginates flowing content and tables. Page dimensions can vary across sections.',
+      'Use file(action=list) and copy the exact assetName for local assets. Use visualRead on the reopened file for visual verification.',
+    ],
+    nextAction,
+  };
   if (draft.generator === 'html') return { ...htmlOfficeGuidance, preferredInput: 'body',
     bodyContract: 'Submit an HTML fragment. The SDK adds doctype, UTF-8 head, default styles and body. Use program for a complete custom HTML shell.',
     starterBody: starterAllowed ? draft.documentType === 'presentation'

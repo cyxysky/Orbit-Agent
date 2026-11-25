@@ -57,6 +57,7 @@ export type PlanArtifactInput = {
   documentType?: OfficeDocumentKind;
   intent?: string;
   design?: OfficeDocumentDraft['design'];
+  layoutMode?: OfficeDocumentDraft['layoutMode'];
   operation?: 'create' | 'modify';
   sourceAttachmentId?: string;
   attachmentBindings?: FileAttachmentBinding[];
@@ -505,6 +506,7 @@ export type OfficeDraftCatalogEntry = {
   documentType: OfficeDocumentKind;
   fileName: string;
   generator: 'javascript' | 'uno' | 'html';
+  layoutMode?: OfficeDocumentDraft['layoutMode'];
   sourceDigest: string | null;
   validatedSourceDigest: string | null;
   validationStatus: OfficeDocumentDraft['validationStatus'] | null;
@@ -543,6 +545,7 @@ export async function listOfficeDraftCatalog(runId: string | undefined): Promise
         documentType: draft.documentType,
         fileName: draft.fileName,
         generator: draft.generator || 'uno',
+        layoutMode: draft.layoutMode,
         sourceDigest: draft.sourceDigest || null,
         validatedSourceDigest: draft.validatedSourceDigest || null,
         validationStatus: draft.validationStatus || null,
@@ -875,7 +878,8 @@ export async function getOfficeJsApi(
   if (!draft && !input.documentType) return { ok: false, actual: `Office draft ${documentId} is not planned. Provide documentType to read the unbound API, or call plan.` };
   if (draft && input.documentType && input.documentType !== draft.documentType) return { ok: false, actual: 'documentType does not match the planned draft.' };
   if (draft?.generator === 'html' || (!draft && input.documentType !== 'spreadsheet')) {
-    return { ok: true, actual: JSON.stringify({ kind: 'office-html-api', documentId: draft?.documentId, documentType: draft?.documentType || input.documentType, generator: 'html', ...htmlOfficeGuidance }) };
+    const guidance = draft?.layoutMode === 'fixed' ? await officeAuthoringGuidance(draft) : htmlOfficeGuidance;
+    return { ok: true, actual: JSON.stringify({ kind: 'office-html-api', documentId: draft?.documentId, documentType: draft?.documentType || input.documentType, generator: 'html', ...guidance }) };
   }
   if (draft && (draft.generator || 'uno') !== 'javascript') {
     return {
@@ -1183,6 +1187,7 @@ function documentAssetsFingerprint(assets: DocumentAsset[], runtimeFingerprint: 
     pipelineVersion: OFFICE_PIPELINE_VERSION,
     runtimeFingerprint,
     generator: draft.generator,
+    layoutMode: draft.layoutMode,
     documentType: draft.documentType,
     fileName: draft.fileName,
     sourceDocument: draft.sourceDocument,
@@ -1821,6 +1826,7 @@ async function renderDraft(input: {
       actual: JSON.stringify({
         ...artifact,
         documentId: input.draft.documentId,
+        layoutMode: input.draft.layoutMode,
         sourceRead: { action: 'readSource', documentId: input.draft.documentId },
         contentRead: { action: 'readContent', artifactId: artifact.artifactId, includeVisuals: false },
         visualIndex,
@@ -1949,6 +1955,9 @@ async function planFileArtifactUnlocked(input: PlanArtifactInput): Promise<FileA
     // operation=modify without an Office attachment: the existing workspace,
     // source identity, and original operation remain authoritative.
     if (existing?.program || existing?.renderedFileName) {
+      if (input.layoutMode && input.layoutMode !== (existing.layoutMode ?? 'editable')) {
+        throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Use a new documentId to select a different layoutMode for an authored draft.');
+      }
       if (existing.generator === 'uno') void prepareUnoRuntime(existing.documentType).catch(() => undefined);
       return {
         ok: true,
@@ -1959,6 +1968,7 @@ async function planFileArtifactUnlocked(input: PlanArtifactInput): Promise<FileA
           documentType: existing.documentType,
           operation: existing.operation || 'create',
           generator: existing.generator || 'uno',
+          layoutMode: existing.layoutMode,
           sourceDocument: existing.sourceDocument,
           sourceFileName: path.basename(draftProgramPath(input.runId, existing.documentId, existing.generator)),
           sourceCharacters: existing.program?.length || 0,
@@ -1975,7 +1985,15 @@ async function planFileArtifactUnlocked(input: PlanArtifactInput): Promise<FileA
       ? await syncDocumentAssets(input.runId, input.attachmentBindings, documentId)
       : [];
     const sourcePlan = await plannedSourceDocument(input, assets);
-    const generator = configuredOfficeGenerator(requestedFileName, sourcePlan.operation);
+    const layoutMode = input.layoutMode ?? existing?.layoutMode;
+    const fixed = layoutMode === 'fixed';
+    const extension = path.extname(requestedFileName).toLowerCase();
+    if (fixed && (sourcePlan.operation !== 'create'
+      || (input.documentType === 'word' ? extension !== '.docx'
+        : input.documentType !== 'presentation' || extension !== '.pptx'))) {
+      throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'layoutMode=fixed requires creating a Word .docx or PowerPoint .pptx from HTML.');
+    }
+    const generator = fixed ? 'html' : configuredOfficeGenerator(requestedFileName, sourcePlan.operation);
     // Planning and authoring can overlap Office/module initialization. Warmup
     // is advisory; generation still performs its normal validation and retries.
     if (generator === 'uno') void prepareUnoRuntime(input.documentType).catch(() => undefined);
@@ -1985,6 +2003,7 @@ async function planFileArtifactUnlocked(input: PlanArtifactInput): Promise<FileA
       existing.design = requestedDesign ?? existing.design;
       existing.operation = sourcePlan.operation;
       existing.generator = generator;
+      existing.layoutMode = layoutMode;
       existing.sourceDocument = sourcePlan.sourceDocument;
       await saveDraft(input.runId, existing);
       return {
@@ -1996,6 +2015,7 @@ async function planFileArtifactUnlocked(input: PlanArtifactInput): Promise<FileA
           documentType: existing.documentType,
           operation: existing.operation || 'create',
           generator: existing.generator || 'uno',
+          layoutMode: existing.layoutMode,
           sourceDocument: existing.sourceDocument,
           sourceFileName: path.basename(draftProgramPath(input.runId, existing.documentId, existing.generator)),
           sourceCharacters: 0,
@@ -2017,6 +2037,7 @@ async function planFileArtifactUnlocked(input: PlanArtifactInput): Promise<FileA
       design: requestedDesign,
       operation: sourcePlan.operation,
       generator,
+      layoutMode,
       sourceDocument: sourcePlan.sourceDocument,
       workflow: { state: 'planned', checkpointAt: now },
       updatedAt: now,
@@ -2029,6 +2050,7 @@ async function planFileArtifactUnlocked(input: PlanArtifactInput): Promise<FileA
       documentType: draft.documentType,
       operation: draft.operation,
       generator: draft.generator,
+      layoutMode: draft.layoutMode,
       sourceDocument: draft.sourceDocument,
       sourceFileName: path.basename(draftProgramPath(input.runId, draft.documentId, draft.generator)),
       sourceCharacters: 0,

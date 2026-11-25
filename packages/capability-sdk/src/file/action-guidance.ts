@@ -28,6 +28,7 @@ export function fileActionInputIssues(input: FileToolInput) {
   if (action !== 'readSource') forbid(['includeDiagnostics'], 'includeDiagnostics is only supported by readSource. It reads saved validation details, not file content or page images.');
   if (action !== 'edit') forbid(['replacements'], 'replacements is only supported by edit.');
   if (action !== 'plan') forbid(['design'], 'design is the initial plan brief, not an edit operation or a visual review. Preserve that brief when authoring and repairing the source.');
+  if (action !== 'plan') forbid(['layoutMode'], 'Choose layoutMode in the document plan.');
   if (action === 'readSource') {
     requireField('documentId', 'readSource requires the draft documentId returned by plan/list/render. An artifactId identifies a finished file, not its source.');
     forbid(['artifactId', 'attachmentId', 'sourceArtifactId', 'sourceAttachmentId'],

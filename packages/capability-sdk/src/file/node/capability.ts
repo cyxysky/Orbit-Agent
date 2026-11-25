@@ -245,6 +245,7 @@ export async function createNodeFileOperations(
         fileName: input.fileName,
         documentType: input.documentType,
         operation: input.operation,
+        layoutMode: input.layoutMode,
         intent: input.intent,
         design: input.design,
         sourceAttachmentId: input.sourceAttachmentId,

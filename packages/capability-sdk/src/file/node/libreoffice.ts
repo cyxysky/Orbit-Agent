@@ -22,6 +22,7 @@ export type OfficeFileConversionInput = {
   absolutePath: string;
   sourceExtension: string;
   targetExtension: string;
+  losslessPdfFilter?: 'writer_pdf_Export' | 'impress_pdf_Export';
   abortSignal?: AbortSignal;
   runtime?: LibreOfficeRuntimeOptions;
   timeoutMs?: number;
@@ -154,6 +155,7 @@ export async function resolveLibreOfficePythonExecutable(
 async function convertStagedOfficeFile(input: {
   sourcePath: string;
   targetExtension: string;
+  losslessPdfFilter?: OfficeFileConversionInput['losslessPdfFilter'];
   temporaryDirectory: string;
   abortSignal?: AbortSignal;
   runtime?: LibreOfficeRuntimeOptions;
@@ -175,7 +177,12 @@ async function convertStagedOfficeFile(input: {
     '--nolockcheck',
     `-env:UserInstallation=${pathToFileURL(profileDirectory).href}`,
     '--convert-to',
-    input.targetExtension.replace(/^\./, ''),
+    input.losslessPdfFilter && input.targetExtension === '.pdf'
+      ? ['pdf', input.losslessPdfFilter, JSON.stringify({
+        UseLosslessCompression: { type: 'boolean', value: 'true' },
+        ReduceImageResolution: { type: 'boolean', value: 'false' },
+      })].join(':')
+      : input.targetExtension.replace(/^\./, ''),
     '--outdir',
     outputDirectory,
     input.sourcePath,
@@ -199,6 +206,7 @@ async function withConvertedOfficeFile<T>(
     const convertedPath = await convertStagedOfficeFile({
       sourcePath,
       targetExtension: input.targetExtension,
+      losslessPdfFilter: input.losslessPdfFilter,
       temporaryDirectory,
       abortSignal: input.abortSignal,
       runtime: input.runtime,
