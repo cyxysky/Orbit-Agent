@@ -5,6 +5,7 @@ export type HtmlDocumentBlock<Style, Run> = {
   kind: 'paragraph' | 'image' | 'table';
   tag: string;
   paintOrder?: number[];
+  pageName?: string;
   rect: { x: number; y: number; width: number; height: number };
   style: Style;
   runs: Run[];
@@ -13,6 +14,7 @@ export type HtmlDocumentBlock<Style, Run> = {
   columnWidths?: number[];
   rowHeights?: number[];
   headerRowCount?: number;
+  layoutTable?: boolean;
   rows?: Array<Array<{
     blocks: HtmlDocumentBlock<Style, Run>[];
     rect: { x: number; y: number; width: number; height: number };
@@ -25,25 +27,48 @@ export type HtmlDocumentBlock<Style, Run> = {
 };
 
 /** Executed in Chromium by Playwright. Keep this function self-contained. */
-export function collectHtmlDocument(options: { positionedText?: boolean } = {}) {
+export function collectHtmlDocument(options: { positionedText?: boolean; wordLayout?: boolean } = {}) {
   const colorComponents = (value: string) => value.match(/[\d.]+/g)?.map(Number);
   const rgb = (values: number[] | undefined) => {
     return !values || values.length < 3 || values[3] === 0 ? undefined : values.slice(0, 3).map((n) => Math.round(n).toString(16).padStart(2, '0')).join('');
   };
   const color = (value: string) => rgb(colorComponents(value));
+  const nativeOuterShadow = (value: string) => {
+    const match = /^(rgba?\([^)]+\))\s+(.+)$/.exec(value);
+    if (!match) return undefined;
+    const lengths = match[2].trim().split(/\s+/);
+    if (lengths.length < 2 || lengths.length > 4 || lengths.some(length => !/^-?[\d.]+px$/.test(length))) return undefined;
+    const [x, y, blur = 0, spread = 0] = lengths.map(parseFloat);
+    const offset = Math.hypot(x, y) * 0.75;
+    if (spread || offset > 200 || blur * 0.75 > 100) return undefined;
+    const channels = colorComponents(match[1]);
+    return { type: 'outer' as const, color: rgb(channels) ?? '000000', opacity: channels?.[3] ?? 1,
+      angle: (Math.round(Math.atan2(y, x) * 180 / Math.PI) + 360) % 360, offset, blur: blur * 0.75 };
+  };
   const box = (element: Element) => {
     const r = element.getBoundingClientRect();
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   };
   const visible = (element: Element) => { const s = getComputedStyle(element); const r = box(element); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+  const wordPageNames = new Map<Element, string>();
+  const pageName = (element: Element): string | undefined => {
+    if (!options.wordLayout) return undefined;
+    const known = wordPageNames.get(element);
+    if (known !== undefined) return known;
+    const authored = getComputedStyle(element).getPropertyValue('page');
+    const name = authored && authored !== 'auto' ? authored : element.parentElement ? pageName(element.parentElement) || '' : '';
+    wordPageNames.set(element, name);
+    return name;
+  };
   const elementOrder = new Map<Element, number>();
+  const imageShadowFrames = new Set<Element>();
   if (options.positionedText) [...document.body.querySelectorAll('*')].forEach((element, index) => elementOrder.set(element, index + 1));
   const paintOrder = (element: Element, decoration = false) => {
     if (!options.positionedText) return undefined;
     const surface = element.closest('[data-slide]') || document.body;
     const order: number[] = [];
     let nearestContext: Element | undefined;
-    let positionedAncestor: Element | undefined;
+    const positionedAncestors: Element[] = [];
     for (let node: Element | null = element; node && node !== surface; node = node.parentElement) {
       const style = getComputedStyle(node);
       const positioned = style.position !== 'static';
@@ -54,13 +79,15 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
         order.unshift(z < 0 ? 1 : z > 0 ? 5 : 4, z, elementOrder.get(node) || 0);
         nearestContext ??= node;
       } else if (!nearestContext && positioned) {
-        positionedAncestor = node;
+        positionedAncestors.unshift(node);
       }
     }
-    if (positionedAncestor) order.push(4, 0, elementOrder.get(positionedAncestor) || 0);
+    // An auto-positioned descendant paints after the in-flow content of its
+    // positioned parent, including images that fill that parent.
+    for (const ancestor of positionedAncestors) order.push(4, 0, elementOrder.get(ancestor) || 0);
     // Context backgrounds paint below negative z-index descendants. Ordinary
     // block backgrounds paint before inline content in the same context.
-    const phase = !decoration ? 3 : element === surface || element === nearestContext || element === positionedAncestor ? 0 : 2;
+    const phase = !decoration ? 3 : element === surface || element === nearestContext || element === positionedAncestors.at(-1) ? 0 : 2;
     order.push(phase, 0, elementOrder.get(element) || 0);
     return order;
   };
@@ -80,6 +107,8 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
     return { color: color(s.color) || '000000', background: rgb(background),
       backgroundTransparency: Math.round(100_000 * (1 - (background?.[3] ?? 1))) / 1000,
       backgroundImage: s.backgroundImage !== 'none', font: s.fontFamily.split(',')[0].replace(/["']/g, ''),
+      boxShadow: options.positionedText ? nativeOuterShadow(s.boxShadow) : undefined,
+      textShadow: options.positionedText ? nativeOuterShadow(s.textShadow) : undefined,
       script, scriptFontSize,
       size: parseFloat(s.fontSize), bold: Number(s.fontWeight) >= 600, italic: s.fontStyle === 'italic', underline: s.textDecorationLine.includes('underline'),
       strike: s.textDecorationLine.includes('line-through') || Boolean(element.closest('s,del,strike')),
@@ -175,13 +204,30 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
     }
     return widths;
   };
-  const blocks = (parent: Element): Block[] => {
+  const blocks = (parent: Element, includeSelf = false): Block[] => {
     const result: Block[] = [];
     const add = (element: Element) => {
       if (!visible(element) || ['STYLE', 'LINK', 'META', 'TITLE'].includes(element.tagName)) return;
       const tag = element.tagName.toLowerCase();
-      const base = { tag, rect: box(element), style: style(element), runs: runs(element), paintOrder: paintOrder(element) };
-      if (tag === 'img' || tag === 'svg') { result.push({ ...base, kind: 'image', image: visual(element), runs: [] }); return; }
+      const base = { tag, rect: box(element), style: style(element), runs: runs(element),
+        paintOrder: paintOrder(element), pageName: pageName(element) };
+      if (tag === 'img' || tag === 'svg') {
+        const parent = element.parentElement;
+        if (options.positionedText && tag === 'img' && parent) {
+          const frame = box(parent);
+          if (Math.abs(frame.x - base.rect.x) < 0.5 && Math.abs(frame.y - base.rect.y) < 0.5
+            && Math.abs(frame.width - base.rect.width) < 0.5 && Math.abs(frame.height - base.rect.height) < 0.5) {
+            const frameStyle = style(parent);
+            element.setAttribute('data-office-image-frame', 'true');
+            if (!base.style.boxShadow && !frameStyle.background && !frameStyle.backgroundImage && !frameStyle.border && frameStyle.boxShadow) {
+              base.style.boxShadow = frameStyle.boxShadow;
+              imageShadowFrames.add(parent);
+            }
+          }
+        }
+        if (base.style.boxShadow) element.setAttribute('data-office-native-shadow', 'true');
+        result.push({ ...base, kind: 'image', image: visual(element), runs: [] }); return;
+      }
       if (tag === 'table') {
         const table = element as HTMLTableElement;
         const tableRows = Array.from(table.rows);
@@ -197,6 +243,10 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
         result.push({ ...base, kind: 'table', rows, runs: [], headerRowCount, rowHeights: tableRows.map(row => box(row).height),
           columnWidths: tableColumns(rows, base.rect, getComputedStyle(element).direction === 'rtl') });
         return;
+      }
+      if (options.wordLayout && /^(?:inline-)?(?:grid|flex)$/.test(getComputedStyle(element).display)) {
+        const layout = wordLayoutTable(element, base);
+        if (layout) { result.push(layout); return; }
       }
       const isParagraph = /^(h[1-6]|p|li|pre|blockquote|dt|dd)$/.test(tag) || !Array.from(element.children).some((child) => !['inline', 'inline-block'].includes(getComputedStyle(child).display) && !['IMG', 'SVG', 'BR'].includes(child.tagName.toUpperCase()));
       if (isParagraph) {
@@ -230,31 +280,107 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
         }
       }
     };
-    if (['TD', 'TH'].includes(parent.tagName) && !Array.from(parent.children).some((e) => /^(P|DIV|TABLE|UL|OL|H[1-6])$/.test(e.tagName))) {
+    if (includeSelf) add(parent);
+    else if (['TD', 'TH'].includes(parent.tagName) && !Array.from(parent.children).some((e) => /^(P|DIV|TABLE|UL|OL|H[1-6])$/.test(e.tagName))) {
       result.push({ kind: 'paragraph', tag: 'p', rect: box(parent), style: style(parent), runs: runs(parent) });
       parent.querySelectorAll('img,svg').forEach(add);
     } else Array.from(parent.childNodes).forEach((child) => {
       if (child instanceof Element) add(child);
-      else if (child.textContent?.trim()) result.push({ kind: 'paragraph', tag: 'p', rect: box(parent), style: style(parent), runs: [{ text: child.textContent.trim(), style: style(parent), boxes: textBoxes(child) }] });
+      else if (child.textContent?.trim()) result.push({ kind: 'paragraph', tag: 'p', rect: box(parent), style: style(parent), pageName: pageName(parent), runs: [{ text: child.textContent.trim(), style: style(parent), boxes: textBoxes(child) }] });
     });
     return result;
   };
+  // Preserve simple rectangular grid and flex layouts as editable cells.
+  // Decorative tracks can overlap content (for example in a schedule).
+  // The cells follow the measured foreground items and their column spans.
+  const wordLayoutTable = (element: Element, base: Omit<Block, 'kind'>): Block | undefined => {
+    if (Array.from(element.childNodes).some(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim())) return undefined;
+    const candidates = [...element.children];
+    if (candidates.some(child => getComputedStyle(child).display === 'contents')) return undefined;
+    const items = candidates.filter(child => visible(child)
+      && (child.textContent?.trim() || child.matches('img, svg, table') || child.querySelector('img, svg, table')))
+      .map(child => ({ child, rect: box(child) }))
+      .sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
+    if (items.length < 2) return undefined;
+    const rowGroups: Array<{ bottom: number; top: number; items: typeof items }> = [];
+    for (const item of items) {
+      const row = rowGroups.at(-1);
+      const bottom = item.rect.y + item.rect.height;
+      if (row && item.rect.y < row.bottom - 0.5) {
+        row.items.push(item);
+        row.bottom = Math.max(row.bottom, bottom);
+      } else rowGroups.push({ top: item.rect.y, bottom, items: [item] });
+    }
+    if (rowGroups.every(row => row.items.length === 1)) return undefined;
+    for (const { items: row } of rowGroups) {
+      row.sort((a, b) => a.rect.x - b.rect.x);
+      for (const [index, item] of row.entries()) {
+        const previous = row[index - 1];
+        if (previous && previous.rect.x + previous.rect.width > item.rect.x + 0.5) return undefined;
+      }
+    }
+    const left = base.rect.x, right = left + base.rect.width;
+    const boundaries = [left, right, ...items.flatMap(({ rect }) => [rect.x, rect.x + rect.width])].sort((a, b) => a - b);
+    const edges: number[] = [];
+    for (const edge of boundaries) if (edge - (edges.at(-1) ?? -Infinity) > 0.5) edges.push(edge);
+    if (edges[0] < left - 0.5 || edges.at(-1)! > right + 0.5) return undefined;
+    const columnWidths = edges.slice(1).map((edge, index) => edge - edges[index]);
+    const edgeIndex = (value: number) => edges.findIndex(edge => Math.abs(edge - value) <= 0.5);
+    type Cell = NonNullable<Block['rows']>[number][number];
+    const rows: Cell[][] = [];
+    for (const row of rowGroups) {
+      const list: Cell[] = [];
+      let column = 0;
+      const emptyUntil = (end: number) => {
+        if (end <= column) return;
+        const width = edges[end] - edges[column];
+        list.push({ blocks: [], colspan: end - column, rowspan: 1, width,
+          rect: { x: edges[column], y: row.top, width, height: row.bottom - row.top },
+          style: { ...base.style, borders: [0, 0, 0, 0], padding: [0, 0, 0, 0] } });
+        column = end;
+      };
+      for (const { child, rect } of row.items) {
+        const start = edgeIndex(rect.x);
+        const end = edgeIndex(rect.x + rect.width);
+        if (start < column || end <= start) return undefined;
+        emptyUntil(start);
+        const cellStyle = style(child);
+        // Word cell shading is a solid color. Keep text legible when the
+        // browser used a gradient over an otherwise transparent cell.
+        if (!cellStyle.background && cellStyle.backgroundImage) {
+          const fill = getComputedStyle(child).backgroundImage;
+          const stop = /^(?:repeating-)?(?:linear|radial|conic)-gradient\(/.test(fill) && fill.match(/rgba?\([^)]+\)/)?.[0];
+          if (stop) cellStyle.background = color(stop);
+        }
+        list.push({ blocks: blocks(child, true), rect, width: edges[end] - edges[start],
+          colspan: end - start, rowspan: 1, style: cellStyle });
+        column = end;
+      }
+      emptyUntil(columnWidths.length);
+      rows.push(list);
+    }
+    return { ...base, kind: 'table', runs: [], layoutTable: true, columnWidths,
+      rows, rowHeights: rowGroups.map(row => row.bottom - row.top) };
+  };
   const slides = Array.from(document.querySelectorAll<HTMLElement>('[data-slide]')).filter((slide) => !slide.parentElement?.closest('[data-slide]'));
   const surfaces = slides.length ? slides : [document.body];
-  return { title: document.title, blocks: blocks(document.body), slides: surfaces.map((surface) => ({
+  return { title: document.title, blocks: blocks(document.body), slides: options.positionedText ? surfaces.map((surface) => ({
     rect: box(surface), style: style(surface), blocks: blocks(surface),
     decorations: [surface, ...surface.querySelectorAll('*')].filter((e) => visible(e) && !e.closest('table,svg') && !['IMG','STYLE','LINK'].includes(e.tagName)).map((e) => {
-      const s = style(e); return { rect: box(e), style: s, paintOrder: paintOrder(e, true), image: options.positionedText && s.backgroundImage ? visual(e, true) : undefined };
-    }).filter((e) => e.style.background || e.style.border || e.image),
-  })), explicitSlides: slides.length, assets: Array.from(document.querySelectorAll('[data-office-asset]')).map((e) => ({ key: e.getAttribute('data-office-asset')!, ...box(e) })),
-    unsupported: Array.from(document.body.querySelectorAll('*')).filter(visible).flatMap((e) => {
+      const s = style(e);
+      if (imageShadowFrames.has(e)) s.boxShadow = undefined;
+      return { rect: box(e), style: s, paintOrder: paintOrder(e, true), image: s.backgroundImage ? visual(e, true) : undefined };
+    }).filter((e) => e.style.background || e.style.border || e.style.boxShadow?.opacity || e.image),
+  })) : [], explicitSlides: slides.length, assets: Array.from(document.querySelectorAll('[data-office-asset]')).map((e) => ({ key: e.getAttribute('data-office-asset')!, ...box(e) })),
+    unsupported: options.positionedText ? Array.from(document.body.querySelectorAll('*')).filter(visible).flatMap((e) => {
       if (e.closest('svg')) return [];
       const s = getComputedStyle(e); const reasons = [];
       if (s.transform !== 'none') reasons.push('transform');
-      if (s.boxShadow !== 'none' || s.textShadow !== 'none') reasons.push('shadow');
+      if (s.boxShadow !== 'none' && (!nativeOuterShadow(s.boxShadow) || e.closest('table'))) reasons.push('box-shadow');
+      if (s.textShadow !== 'none' && (!nativeOuterShadow(s.textShadow) || e.closest('table'))) reasons.push('text-shadow');
       if ([getComputedStyle(e, '::before').content, getComputedStyle(e, '::after').content].some((c) => c && !['none', 'normal', '""'].includes(c))) reasons.push('pseudo-element content');
       return reasons.map((reason) => `${e.tagName.toLowerCase()}${e.id ? '#'+e.id : ''}: ${reason}`);
-    }),
+    }) : [],
   };
 }
 
@@ -289,6 +415,15 @@ export function serializeHtmlAsset(key: string) {
   const rect = original.getBoundingClientRect();
   Object.assign(clone.style, { position: 'relative', inset: 'auto', margin: '0', transform: 'none',
     width: `${rect.width}px`, height: `${rect.height}px`, boxSizing: 'border-box' });
+  if (original.hasAttribute('data-office-image-frame') && original.parentElement) {
+    const frame = getComputedStyle(original.parentElement);
+    const image = getComputedStyle(original);
+    if (image.clipPath === 'none' && /^(?:circle|ellipse|inset|polygon|path|rect|xywh)\(/.test(frame.clipPath)) clone.style.clipPath = frame.clipPath;
+    if (image.borderRadius === '0px' && /^(?:hidden|clip)$/.test(frame.overflowX) && /^(?:hidden|clip)$/.test(frame.overflowY)) {
+      clone.style.borderRadius = frame.borderRadius;
+    }
+  }
+  if (original.hasAttribute('data-office-native-shadow') || original.hasAttribute('data-office-decoration')) clone.style.boxShadow = 'none';
   // SVG references can target IDs inside the same asset.
   originals.forEach((element, index) => { if (element.id) clones[index].setAttribute('id', element.id); });
   if (original.hasAttribute('data-office-decoration')) clone.replaceChildren();
@@ -298,17 +433,38 @@ export function serializeHtmlAsset(key: string) {
   return { html: clone.outerHTML, fonts };
 }
 
+export function prepareHtmlWordPageScopes(widths?: Record<string, number>) {
+  const names = new Set<string>();
+  for (const element of [document.body, ...document.body.querySelectorAll<HTMLElement>('*')]) {
+    const style = getComputedStyle(element);
+    const name = style.getPropertyValue('page');
+    if (!name || name === 'auto' || style.display === 'none') continue;
+    names.add(name);
+    if (!widths || !Object.hasOwn(widths, name)) continue;
+    if (element.parentElement && getComputedStyle(element.parentElement).getPropertyValue('page') === name) continue;
+    const computed = element as HTMLElement & { computedStyleMap(): Map<string, { toString(): string }> };
+    if (computed.computedStyleMap().get('width')?.toString() !== 'auto') continue;
+    const margins = (parseFloat(style.marginLeft) || 0) + (parseFloat(style.marginRight) || 0);
+    element.style.setProperty('box-sizing', 'border-box', 'important');
+    element.style.setProperty('width', Math.max(1, widths[name] - margins) + 'px', 'important');
+  }
+  return [...names];
+}
+
 /** Print constraints are checked before handing an unusable PDF to the user. */
-export function inspectHtmlPrintLayout(options: { fallbackMargin?: number; measureOnly?: boolean } = {}) {
+export function inspectHtmlPrintLayout(options: { fallbackMargin?: number; measureOnly?: boolean; pageName?: string } = {}) {
   const pageProperties = ['size', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left'] as const;
-  const declarations = new Map<string, { value: string; important: boolean }>();
+  const declarations = new Map<string, { value: string; priority: number }>();
   const collect = (items: CSSRuleList) => {
     for (const rule of items) {
-      if (rule instanceof CSSPageRule && !rule.selectorText.trim()) {
+      if (rule instanceof CSSPageRule) {
+        const selector = rule.selectorText.trim();
+        const named = Boolean(options.pageName && selector.split(',').some(part => part.trim() === options.pageName));
+        if (selector && !named) continue;
         for (const property of pageProperties) {
           const value = rule.style.getPropertyValue(property);
-          const important = rule.style.getPropertyPriority(property) === 'important';
-          if (value && (important || !declarations.get(property)?.important)) declarations.set(property, { value, important });
+          const priority = (rule.style.getPropertyPriority(property) === 'important' ? 2 : 0) + Number(named);
+          if (value && priority >= (declarations.get(property)?.priority ?? -1)) declarations.set(property, { value, priority });
         }
       } else if (rule instanceof CSSMediaRule && matchMedia(rule.conditionText).matches) {
         collect(rule.cssRules);

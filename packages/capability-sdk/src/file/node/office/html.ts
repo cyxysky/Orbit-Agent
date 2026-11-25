@@ -1,6 +1,6 @@
 import { managedChromiumOptions } from '../../../runtime.ts';
 import { chromium } from 'patchright';
-import { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, ImageRun, ExternalHyperlink, AlignmentType, HeadingLevel, WidthType, ShadingType, LineRuleType, BorderStyle, VerticalAlign, TableLayoutType, HeightRule, PageOrientation } from 'docx';
+import { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, ImageRun, ExternalHyperlink, AlignmentType, HeadingLevel, WidthType, ShadingType, LineRuleType, BorderStyle, VerticalAlign, TableLayoutType, HeightRule, PageOrientation, SectionType, type ISectionOptions } from 'docx';
 import PptxGenJS from 'pptxgenjs';
 import JSZip from 'jszip';
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
@@ -9,7 +9,7 @@ import os from 'node:os';
 import { CapabilityTaskQueue } from '../../../index.ts';
 import { assertHtmlOfficeSource } from '../../office/html.ts';
 import type { OfficeDocumentKind, OfficeLayoutMode } from '../../office/types.ts';
-import { collectHtmlDocument, serializeHtmlAsset, inspectHtmlPrintLayout, type HtmlBlock, type HtmlDocumentModel } from './html-dom.ts';
+import { collectHtmlDocument, serializeHtmlAsset, inspectHtmlPrintLayout, prepareHtmlWordPageScopes, type HtmlBlock, type HtmlDocumentModel } from './html-dom.ts';
 import { CodedError, ERROR_CODES } from '../../../errors.ts';
 import { prepareFixedSlidePages, writeFixedHtmlOffice } from './html-fixed.ts';
 import { renderPdfPage, withPdfDocument } from '../pdf.ts';
@@ -68,11 +68,12 @@ function wordBlocks(blocks: HtmlBlock[], assets: Assets, maxWidth = 640, maxHeig
         // Writer layout adds the cell margins to the native minimum row height.
         const verticalPadding = Math.max(0, ...row.map(cell => cell.style.padding[0] + cell.style.padding[2]));
         const minimumHeight = Math.round(((block.rowHeights?.[index] ?? 0) - verticalPadding) * 15);
-        return new TableRow({ cantSplit: true,
+        return new TableRow({ cantSplit: !block.layoutTable || block.style.breakInsideAvoid,
           tableHeader: index < (block.headerRowCount ?? 0) ? true : undefined,
           height: minimumHeight > 0 ? { value: minimumHeight, rule: HeightRule.ATLEAST } : undefined,
           children: row.map((cell) => {
-            const content = wordBlocks(cell.blocks, assets, Math.min(maxWidth, cell.width * scale), maxHeight);
+            const contentWidth = Math.max(1, cell.width * scale - cell.style.padding[1] - cell.style.padding[3]);
+            const content = wordBlocks(cell.blocks, assets, Math.min(maxWidth, contentWidth), maxHeight);
             return new TableCell({ columnSpan: cell.colspan, rowSpan: cell.rowspan, width: { size: Math.max(1, Math.round(cell.width * scale * 15)), type: WidthType.DXA },
               shading: cell.style.background ? { type: ShadingType.CLEAR, fill: cell.style.background } : undefined,
               borders: wordBorders(tableCellStyle(block, cell)),
@@ -80,16 +81,19 @@ function wordBlocks(blocks: HtmlBlock[], assets: Assets, maxWidth = 640, maxHeig
                 : cell.style.verticalAlign === 'bottom' ? VerticalAlign.BOTTOM : VerticalAlign.TOP,
               margins: { top: Math.round(cell.style.padding[0] * 15), right: Math.round(cell.style.padding[1] * 15),
                 bottom: Math.round(cell.style.padding[2] * 15), left: Math.round(cell.style.padding[3] * 15) },
-              children: content.length ? content : [new Paragraph('')],
+              children: content.length ? content : [new Paragraph(block.layoutTable ? { spacing: { line: 1, lineRule: LineRuleType.EXACT } } : '')],
             });
           }),
         });
       });
-      return [new Table({ borders: { ...wordBorders(block.style), insideHorizontal: { style: BorderStyle.NIL }, insideVertical: { style: BorderStyle.NIL } },
+      const table = new Table({ borders: { ...wordBorders(block.style), insideHorizontal: { style: BorderStyle.NIL }, insideVertical: { style: BorderStyle.NIL } },
         width: { size: Math.round(Math.min(maxWidth, block.rect.width) * 15), type: WidthType.DXA },
         ...(columnWidths ? { columnWidths, layout: TableLayoutType.FIXED } : {}),
         rows,
-      })];
+      });
+      return block.style.breakBefore
+        ? [new Paragraph({ pageBreakBefore: true, keepNext: true, spacing: { line: 1, lineRule: LineRuleType.EXACT } }), table]
+        : [table];
     }
     const children = block.runs.flatMap<TextRun | ExternalHyperlink>((run) => {
       const pieces = run.text.split('\n');
@@ -112,6 +116,32 @@ function wordBlocks(blocks: HtmlBlock[], assets: Assets, maxWidth = 640, maxHeig
   });
 }
 
+function writeWordSections(model: HtmlDocumentModel, assets: Assets, layouts: Map<string, ReturnType<typeof inspectHtmlPrintLayout>>) {
+  const sections: ISectionOptions[] = [];
+  const twips = (pixels: number) => Math.round(pixels * 15);
+  let start = 0;
+  while (start < model.blocks.length) {
+    const name = model.blocks[start].pageName ?? '';
+    let end = start + 1;
+    while (end < model.blocks.length && (model.blocks[end].pageName ?? '') === name) end++;
+    const layout = layouts.get(name) ?? layouts.get('')!;
+    const { width, height, margins } = layout.page;
+    const landscape = width > height;
+    const blocks = model.blocks.slice(start, end);
+    if (start && blocks[0].style.breakBefore) blocks[0] = { ...blocks[0], style: { ...blocks[0].style, breakBefore: false } };
+    sections.push({
+      properties: { type: SectionType.NEXT_PAGE, page: {
+        size: { width: twips(landscape ? height : width), height: twips(landscape ? width : height),
+          orientation: landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
+        margin: { top: twips(margins.top), right: twips(margins.right), bottom: twips(margins.bottom), left: twips(margins.left) },
+      } },
+      children: wordBlocks(blocks, assets, layout.width, layout.height),
+    });
+    start = end;
+  }
+  return new Document({ title: model.title, sections });
+}
+
 function writeSlides(model: HtmlDocumentModel, assets: Assets) {
   if (!model.explicitSlides) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'PPTX HTML requires one <section data-slide> with explicit width/height per slide.');
   if (model.unsupported.length) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `PPTX cannot map these CSS features to editable objects; use img/SVG artwork: ${[...new Set(model.unsupported)].slice(0, 12).join('; ')}`);
@@ -128,12 +158,14 @@ function writeSlides(model: HtmlDocumentModel, assets: Assets) {
     const place = (order: number[] | undefined, draw: () => void) => { layers.push({ order: order || [3], draw }); };
     for (const decoration of surface.decorations) place(decoration.paintOrder, () => {
       const g = geometry(decoration.rect);
+      const shadow = decoration.style.boxShadow?.opacity ? decoration.style.boxShadow : undefined;
       if (decoration.image) {
-        slide.addImage({ ...g, data: 'data:image/png;base64,' + assets.get(decoration.image.key)!.toString('base64') });
+        slide.addImage({ ...g, data: 'data:image/png;base64,' + assets.get(decoration.image.key)!.toString('base64'), shadow });
         return;
       }
-      if (decoration.style.background) slide.addShape(decoration.style.radius ? deck.ShapeType.roundRect : deck.ShapeType.rect, { ...g, rectRadius: decoration.style.radius / 96,
-        fill: { color: decoration.style.background, transparency: decoration.style.backgroundTransparency }, line: { transparency: 100 } });
+      const fill = decoration.style.background;
+      if (fill || shadow) slide.addShape(decoration.style.radius ? deck.ShapeType.roundRect : deck.ShapeType.rect, { ...g, rectRadius: decoration.style.radius / 96,
+        fill: { color: fill ?? 'FFFFFF', transparency: fill ? decoration.style.backgroundTransparency : 100 }, line: { transparency: 100 }, shadow });
       const edges = [{ x: g.x, y: g.y, w: g.w, h: 0 }, { x: g.x + g.w, y: g.y, w: 0, h: g.h }, { x: g.x, y: g.y + g.h, w: g.w, h: 0 }, { x: g.x, y: g.y, w: 0, h: g.h }];
       decoration.style.borders.forEach((width, index) => {
         if (width) slide.addShape(deck.ShapeType.line, { ...edges[index], line: { color: decoration.style.borderColors[index], width: width * 0.75 } });
@@ -144,7 +176,8 @@ function writeSlides(model: HtmlDocumentModel, assets: Assets) {
       if (g.x < -0.02 || g.y < -0.02 || g.x + g.w > first.width / 96 + 0.02 || g.y + g.h > first.height / 96 + 0.02) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, `HTML content overflows a slide: ${block.tag}. Resize or paginate the source.`);
       if (block.kind === 'image' && block.image) {
         const image = block.image;
-        place(block.paintOrder, () => slide.addImage({ ...g, data: 'data:image/png;base64,' + assets.get(image.key)!.toString('base64') }));
+        const shadow = block.style.boxShadow?.opacity ? block.style.boxShadow : undefined;
+        place(block.paintOrder, () => slide.addImage({ ...g, data: 'data:image/png;base64,' + assets.get(image.key)!.toString('base64'), shadow }));
       }
       else if (block.kind === 'table') {
         if (block.rows?.some((row) => row.some((cell) => cell.blocks.some((b) => b.kind !== 'paragraph')))) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'PPTX tables support text cells. Place images or nested tables outside the table in the HTML slide.');
@@ -183,6 +216,7 @@ function writeSlides(model: HtmlDocumentModel, assets: Assets) {
             fontFace: run.style.font, fontSize: run.style.size * 0.75, bold: run.style.bold, italic: run.style.italic,
             strike: run.style.strike,
             color: run.style.color, charSpacing: run.style.letterSpacing * 0.75,
+            shadow: run.style.textShadow?.opacity ? run.style.textShadow : undefined,
             underline: run.style.underline ? { style: 'sng' } : undefined,
             hyperlink: run.href && /^https?:/i.test(run.href) ? { url: run.href } : undefined, paraSpaceAfter: 0 }));
         }
@@ -331,7 +365,18 @@ export async function generateHtmlOfficeDocument(input: {
           });
         }
       } else {
-        const model = await page.evaluate(collectHtmlDocument, { positionedText: extension === '.pptx' });
+        const wordLayouts = new Map<string, ReturnType<typeof inspectHtmlPrintLayout>>();
+        if (extension === '.docx') {
+          wordLayouts.set('', printLayout!);
+          const names = await page.evaluate(prepareHtmlWordPageScopes, undefined);
+          for (const pageName of names) {
+            const layout = await page.evaluate(inspectHtmlPrintLayout, { pageName, fallbackMargin: 20 * 96 / 25.4, measureOnly: true });
+            if (layout.issues.length) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'Invalid HTML page ' + pageName + ': ' + layout.issues.join(' '));
+            wordLayouts.set(pageName, layout);
+          }
+          if (names.length) await page.evaluate(prepareHtmlWordPageScopes, Object.fromEntries(names.map(name => [name, wordLayouts.get(name)!.width])));
+        }
+        const model = await page.evaluate(collectHtmlDocument, { positionedText: extension === '.pptx', wordLayout: extension === '.docx' });
         if (!model.blocks.length) throw new CodedError(ERROR_CODES.FILE_OPERATION_FAILED, 'HTML contains no visible document content.');
         const assetPage = await context.newPage();
         await assetPage.goto('https://document.local/__office_asset__.html', { waitUntil: 'load' });
@@ -350,19 +395,7 @@ export async function generateHtmlOfficeDocument(input: {
         await assetPage.close();
         await input.onProgress?.({ phase: 'html-convert', message: `Converting HTML to ${extension}` });
         if (extension === '.docx') {
-          const layout = printLayout!;
-          const { width, height, margins } = layout.page;
-          const twips = (pixels: number) => Math.round(pixels * 15);
-          const landscape = width > height;
-          const doc = new Document({ title: model.title, sections: [{
-            properties: { page: {
-              // The docx library swaps the authored dimensions when landscape is set.
-              size: { width: twips(landscape ? height : width), height: twips(landscape ? width : height),
-                orientation: landscape ? PageOrientation.LANDSCAPE : PageOrientation.PORTRAIT },
-              margin: { top: twips(margins.top), right: twips(margins.right), bottom: twips(margins.bottom), left: twips(margins.left) },
-            } },
-            children: wordBlocks(model.blocks, assets, layout.width, layout.height),
-          }] });
+          const doc = writeWordSections(model, assets, wordLayouts);
           await writeFile(outputPath, await Packer.toBuffer(doc), { signal: abortSignal });
         } else await writeFile(outputPath, await packHtmlSlides(writeSlides(model, assets)), { signal: abortSignal });
       }
@@ -398,7 +431,7 @@ export function htmlOfficeRuntimeSource() {
   return [
     `const ERROR_CODES = ${JSON.stringify(ERROR_CODES)};`,
     `const CodedError = ${CodedError.toString()};`,
-    ...[assertHtmlOfficeSource, collectHtmlDocument, serializeHtmlAsset, inspectHtmlPrintLayout, alignment, tableCellStyle, wordBorders, wordBlocks, writeSlides, packHtmlSlides,
+    ...[assertHtmlOfficeSource, collectHtmlDocument, serializeHtmlAsset, inspectHtmlPrintLayout, prepareHtmlWordPageScopes, alignment, tableCellStyle, wordBorders, wordBlocks, writeWordSections, writeSlides, packHtmlSlides,
       prepareFixedSlidePages, renderPdfPage, writeFixedHtmlOffice, generateHtmlOfficeDocument].map((fn) => fn.toString()),
   ].join('\n');
 }
