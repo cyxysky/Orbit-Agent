@@ -4,11 +4,14 @@ import { CodedError, ERROR_CODES } from '../../../errors.ts';
 export type HtmlDocumentBlock<Style, Run> = {
   kind: 'paragraph' | 'image' | 'table';
   tag: string;
+  paintOrder?: number[];
   rect: { x: number; y: number; width: number; height: number };
   style: Style;
   runs: Run[];
   keepNext?: boolean;
   image?: { key: string; x: number; y: number; width: number; height: number };
+  columnWidths?: number[];
+  rowHeights?: number[];
   rows?: Array<Array<{
     blocks: HtmlDocumentBlock<Style, Run>[];
     rect: { x: number; y: number; width: number; height: number };
@@ -31,6 +34,34 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
     return { x: r.x, y: r.y, width: r.width, height: r.height };
   };
   const visible = (element: Element) => { const s = getComputedStyle(element); const r = box(element); return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0; };
+  const elementOrder = new Map<Element, number>();
+  if (options.positionedText) [...document.body.querySelectorAll('*')].forEach((element, index) => elementOrder.set(element, index + 1));
+  const paintOrder = (element: Element, decoration = false) => {
+    if (!options.positionedText) return undefined;
+    const surface = element.closest('[data-slide]') || document.body;
+    const order: number[] = [];
+    let nearestContext: Element | undefined;
+    let positionedAncestor: Element | undefined;
+    for (let node: Element | null = element; node && node !== surface; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      const positioned = style.position !== 'static';
+      const flexOrGridItem = !positioned && node.parentElement && /(?:flex|grid)$/.test(getComputedStyle(node.parentElement).display);
+      const explicitIndex = style.zIndex !== 'auto' && (positioned || flexOrGridItem);
+      if (explicitIndex || ['fixed', 'sticky'].includes(style.position) || style.isolation === 'isolate') {
+        const z = explicitIndex ? Number(style.zIndex) : 0;
+        order.unshift(z < 0 ? 1 : z > 0 ? 5 : 4, z, elementOrder.get(node) || 0);
+        nearestContext ??= node;
+      } else if (!nearestContext && positioned) {
+        positionedAncestor = node;
+      }
+    }
+    if (positionedAncestor) order.push(4, 0, elementOrder.get(positionedAncestor) || 0);
+    // Context backgrounds paint below negative z-index descendants. Ordinary
+    // block backgrounds paint before inline content in the same context.
+    const phase = !decoration ? 3 : element === surface || element === nearestContext || element === positionedAncestor ? 0 : 2;
+    order.push(phase, 0, elementOrder.get(element) || 0);
+    return order;
+  };
   const style = (element: Element) => {
     const s = getComputedStyle(element);
     let script: 'super' | 'sub' | undefined;
@@ -79,13 +110,13 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
     return boxes;
   };
   const runs = (element: Element) => {
-    const result: Array<{ text: string; style: ReturnType<typeof style>; href?: string; boxes?: ReturnType<typeof textBoxes> }> = [];
+    const result: Array<{ text: string; style: ReturnType<typeof style>; href?: string; boxes?: ReturnType<typeof textBoxes>; paintOrder?: number[] }> = [];
     const walk = (node: Node) => {
       if (node.nodeType === Node.TEXT_NODE && node.textContent) {
         const parent = node.parentElement!;
         const whitespace = getComputedStyle(parent).whiteSpace;
         const text = /pre/.test(whitespace) ? node.textContent : node.textContent.replace(/\s+/g, ' ');
-        if (text.trim() || result.length) result.push({ text, style: style(parent), href: parent.closest('a')?.getAttribute('href') || undefined, boxes: textBoxes(node) });
+        if (text.trim() || result.length) result.push({ text, style: style(parent), href: parent.closest('a')?.getAttribute('href') || undefined, boxes: textBoxes(node), paintOrder: paintOrder(parent) });
       } else if (node instanceof Element && (node.tagName === 'BR' || visible(node)) && !['IMG', 'SVG', 'TABLE', 'UL', 'OL'].includes(node.tagName.toUpperCase())) {
         if (node.tagName === 'BR') result.push({ text: '\n', style: style(node) });
         else node.childNodes.forEach(walk);
@@ -101,16 +132,64 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
     return { key, ...box(element) };
   };
   type Block = HtmlDocumentBlock<ReturnType<typeof style>, ReturnType<typeof runs>[number]>;
+  const tableColumns = (rows: NonNullable<Block['rows']>, table: Block['rect'], rtl: boolean) => {
+    const occupiedUntil: number[] = [];
+    const samples = new Map<number, { total: number; count: number }>();
+    const add = (column: number, offset: number) => {
+      const sample = samples.get(column) || { total: 0, count: 0 };
+      sample.total += offset;
+      sample.count++;
+      samples.set(column, sample);
+    };
+    rows.forEach((row, rowIndex) => {
+      let column = 0;
+      for (const cell of row) {
+        while (occupiedUntil[column] > rowIndex) column++;
+        const end = column + cell.colspan;
+        const left = cell.rect.x - table.x;
+        const start = rtl ? table.width - left - cell.width : left;
+        if (cell.width > 0) {
+          add(column, start);
+          add(end, start + cell.width);
+        }
+        for (; column < end; column++) occupiedUntil[column] = rowIndex + cell.rowspan;
+      }
+    });
+    if (!occupiedUntil.length || table.width <= 0) return undefined;
+    const widths: number[] = [];
+    let previousColumn = 0, previousOffset = 0;
+    for (let column = 1; column <= occupiedUntil.length; column++) {
+      const sample = samples.get(column);
+      if (!sample && column !== occupiedUntil.length) continue;
+      const offset = column === occupiedUntil.length ? table.width : sample!.total / sample!.count;
+      const width = (offset - previousOffset) / (column - previousColumn);
+      if (!(width > 0)) return undefined;
+      for (let index = previousColumn; index < column; index++) widths.push(width);
+      previousColumn = column;
+      previousOffset = offset;
+    }
+    return widths;
+  };
   const blocks = (parent: Element): Block[] => {
     const result: Block[] = [];
     const add = (element: Element) => {
       if (!visible(element) || ['STYLE', 'LINK', 'META', 'TITLE'].includes(element.tagName)) return;
       const tag = element.tagName.toLowerCase();
-      const base = { tag, rect: box(element), style: style(element), runs: runs(element) };
+      const base = { tag, rect: box(element), style: style(element), runs: runs(element), paintOrder: paintOrder(element) };
       if (tag === 'img' || tag === 'svg') { result.push({ ...base, kind: 'image', image: visual(element), runs: [] }); return; }
       if (tag === 'table') {
-        const rows = Array.from((element as HTMLTableElement).rows).map((row) => Array.from(row.cells).map((cell) => ({ blocks: blocks(cell), rect: box(cell), width: box(cell).width, colspan: cell.colSpan, rowspan: cell.rowSpan, style: style(cell) })));
-        result.push({ ...base, kind: 'table', rows, runs: [] }); return;
+        const tableRows = Array.from((element as HTMLTableElement).rows);
+        const rows = tableRows.map(row => {
+          const rowsRemaining = (row.parentElement as HTMLTableSectionElement).rows.length - row.sectionRowIndex;
+          return Array.from(row.cells).map(cell => {
+            const rect = box(cell);
+            return { blocks: blocks(cell), rect, width: rect.width, colspan: cell.colSpan,
+              rowspan: Math.min(rowsRemaining, cell.rowSpan || rowsRemaining), style: style(cell) };
+          });
+        });
+        result.push({ ...base, kind: 'table', rows, runs: [], rowHeights: tableRows.map(row => box(row).height),
+          columnWidths: tableColumns(rows, base.rect, getComputedStyle(element).direction === 'rtl') });
+        return;
       }
       const isParagraph = /^(h[1-6]|p|li|pre|blockquote|dt|dd)$/.test(tag) || !Array.from(element.children).some((child) => !['inline', 'inline-block'].includes(getComputedStyle(child).display) && !['IMG', 'SVG', 'BR'].includes(child.tagName.toUpperCase()));
       if (isParagraph) {
@@ -146,7 +225,7 @@ export function collectHtmlDocument(options: { positionedText?: boolean } = {}) 
   return { title: document.title, blocks: blocks(document.body), slides: surfaces.map((surface) => ({
     rect: box(surface), style: style(surface), blocks: blocks(surface),
     decorations: [surface, ...surface.querySelectorAll('*')].filter((e) => visible(e) && !e.closest('table,svg') && !['IMG','STYLE','LINK'].includes(e.tagName)).map((e) => {
-      const s = style(e); return { rect: box(e), style: s, image: options.positionedText && s.backgroundImage ? visual(e, true) : undefined };
+      const s = style(e); return { rect: box(e), style: s, paintOrder: paintOrder(e, true), image: options.positionedText && s.backgroundImage ? visual(e, true) : undefined };
     }).filter((e) => e.style.background || e.style.border || e.image),
   })), explicitSlides: slides.length, assets: Array.from(document.querySelectorAll('[data-office-asset]')).map((e) => ({ key: e.getAttribute('data-office-asset')!, ...box(e) })),
     unsupported: Array.from(document.body.querySelectorAll('*')).filter(visible).flatMap((e) => {
@@ -201,33 +280,52 @@ export function serializeHtmlAsset(key: string) {
 }
 
 /** Print constraints are checked before handing an unusable PDF to the user. */
-export function inspectHtmlPrintLayout() {
-  const rules: CSSRule[] = [];
+export function inspectHtmlPrintLayout(options: { fallbackMargin?: number; measureOnly?: boolean } = {}) {
+  const pageProperties = ['size', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left'] as const;
+  const declarations = new Map<string, { value: string; important: boolean }>();
   const collect = (items: CSSRuleList) => {
-    for (const rule of Array.from(items)) {
-      rules.push(rule);
-      if (rule instanceof CSSMediaRule && matchMedia(rule.conditionText).matches) collect(rule.cssRules);
+    for (const rule of items) {
+      if (rule instanceof CSSPageRule && !rule.selectorText.trim()) {
+        for (const property of pageProperties) {
+          const value = rule.style.getPropertyValue(property);
+          const important = rule.style.getPropertyPriority(property) === 'important';
+          if (value && (important || !declarations.get(property)?.important)) declarations.set(property, { value, important });
+        }
+      } else if (rule instanceof CSSMediaRule && matchMedia(rule.conditionText).matches) {
+        collect(rule.cssRules);
+      } else if (rule instanceof CSSSupportsRule && CSS.supports(rule.conditionText)) {
+        collect(rule.cssRules);
+      } else if (rule instanceof CSSImportRule && rule.styleSheet && (!rule.media.mediaText || matchMedia(rule.media.mediaText).matches)) {
+        collect(rule.styleSheet.cssRules);
+      }
     }
   };
-  Array.from(document.styleSheets).forEach((sheet) => collect(sheet.cssRules));
-  const pageStyle = document.createElement('div').style;
-  for (const rule of rules) if (rule instanceof CSSPageRule && !rule.selectorText) {
-    for (const name of Array.from(rule.style)) pageStyle.setProperty(name, rule.style.getPropertyValue(name));
+  for (const sheet of document.styleSheets) {
+    if (!sheet.disabled && (!sheet.media.mediaText || matchMedia(sheet.media.mediaText).matches)) collect(sheet.cssRules);
   }
-  const pixels = (value: string) => {
-    const m = value.trim().match(/^([\d.]+)(px|pt|mm|cm|in)?$/i);
-    return m ? Number(m[1]) * ({ px: 1, pt: 96 / 72, mm: 96 / 25.4, cm: 96 / 2.54, in: 96 }[m[2]?.toLowerCase() || 'px'] || 1) : undefined;
+  const pixels = (value: string, percentageBase: number) => {
+    const match = value.trim().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(px|pt|pc|mm|cm|in|q|%)?$/i);
+    if (!match) return undefined;
+    const unit = match[2]?.toLowerCase() || 'px';
+    return Number(match[1]) * ({ px: 1, pt: 96 / 72, pc: 16, mm: 96 / 25.4, cm: 96 / 2.54, in: 96, q: 96 / 101.6, '%': percentageBase / 100 }[unit]!);
   };
-  const sizes: Record<string, [number, number]> = { a4: [210 * 96 / 25.4, 297 * 96 / 25.4], a3: [297 * 96 / 25.4, 420 * 96 / 25.4], a5: [148 * 96 / 25.4, 210 * 96 / 25.4], letter: [816, 1056], legal: [816, 1344] };
-  const size = pageStyle.getPropertyValue('size').toLowerCase().split(/\s+/);
-  const physical = size.map(pixels).filter((v): v is number => v !== undefined);
-  let [width, height] = sizes[size.find((v) => v in sizes) || 'a4'];
+  const mm = (width: number, height: number): [number, number] => [width * 96 / 25.4, height * 96 / 25.4];
+  const sizes: Record<string, [number, number]> = { a3: mm(297, 420), a4: mm(210, 297), a5: mm(148, 210),
+    b4: mm(250, 353), b5: mm(176, 250), 'jis-b4': mm(257, 364), 'jis-b5': mm(182, 257),
+    letter: [816, 1056], legal: [816, 1344], ledger: [1056, 1632] };
+  const size = (declarations.get('size')?.value || 'a4').toLowerCase().trim().split(/\s+/);
+  const physical = size.map(value => pixels(value, 0)).filter((v): v is number => v !== undefined);
+  let [width, height] = sizes[size.find(value => Object.hasOwn(sizes, value)) || 'a4'];
   if (physical.length) [width, height] = [physical[0], physical[1] ?? physical[0]];
   if (size.includes('landscape')) [width, height] = [height, width];
-  const usableWidth = width - (pixels(pageStyle.marginLeft) || 0) - (pixels(pageStyle.marginRight) || 0);
-  const usableHeight = height - (pixels(pageStyle.marginTop) || 0) - (pixels(pageStyle.marginBottom) || 0);
+  const margin = (edge: string, dimension: number) => pixels(declarations.get(`margin-${edge}`)?.value || '', dimension)
+    ?? options.fallbackMargin ?? 0;
+  const margins = { top: margin('top', height), right: margin('right', width), bottom: margin('bottom', height), left: margin('left', width) };
+  const usableWidth = width - margins.left - margins.right;
+  const usableHeight = height - margins.top - margins.bottom;
   const issues: string[] = [];
-  for (const element of Array.from(document.body.querySelectorAll<HTMLElement>('*'))) {
+  if (!(usableWidth > 0 && usableHeight > 0)) issues.push('Page margins must leave a positive printable width and height.');
+  if (!options.measureOnly) for (const element of document.body.querySelectorAll<HTMLElement>('*')) {
     const s = getComputedStyle(element);
     if (s.display === 'none' || s.visibility === 'hidden') continue;
     const typed = element as HTMLElement & { computedStyleMap(): Map<string, { toString(): string }> };
@@ -244,7 +342,7 @@ export function inspectHtmlPrintLayout() {
       }
     }
   }
-  return { width: Math.max(1, Math.round(usableWidth)), height: Math.max(1, Math.round(usableHeight)), issues: [...new Set(issues)] };
+  return { page: { width, height, margins }, width: Math.max(1, Math.round(usableWidth)), height: Math.max(1, Math.round(usableHeight)), issues: [...new Set(issues)] };
 }
 
 export type HtmlDocumentModel = ReturnType<typeof collectHtmlDocument>;
