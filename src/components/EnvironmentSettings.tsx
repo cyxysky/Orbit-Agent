@@ -1,19 +1,23 @@
 'use client';
 
 import { integrationSettingsSections, browserRuntimeGroups, envSettingGroup, envSettingDisplayTab, envSettingSectionId, envSettingCardTitle, envSettingIsContextuallyVisible } from '@/config/settings-presentation';
-import { SettingsDetailSection } from '@/components/SettingsDetailSection';
+import { SettingsDetailSection, SettingsFieldRow } from '@/components/SettingsDetailSection';
+import { SettingsSectionNav, SettingsWorkspace } from '@/components/SettingsWorkspace';
+import workspaceStyles from './SettingsWorkspace.module.css';
+import '@/app/styles/domains/settings-base.css';
+import '@/app/styles/domains/settings.css';
 import { AgentPromptSettingsHelp } from '@/components/AgentPromptSettingsHelp';
 import { SettingsFields, SettingsFieldControl, useSettingsForms } from '@/components/SettingsFields';
 import { useSettingsCatalog } from '@/components/useSettingsCatalog';
 import { updateSettingsPreference, settingsPreferencesStatus, subscribeSettingsPreferencesStatus } from '@/lib/settings-preferences';
+import type { SettingsAutoSaveState } from '@/lib/workspace-settings';
 import { useTheme } from '@/theme/ThemeProvider';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { TextArea } from '@heroui/react/textarea';
-import { InputGroup } from '@heroui/react/input-group';
+import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
 import { ExpandableActionLabel } from '@/components/ui/expandable-action-label';
-import Link from 'next/link';
-import { AlertCircle, ArrowLeft, BookOpen, Bot, Brain, Bug, ChartNoAxesCombined, ChevronDown, CircleCheck, ClipboardCheck, CodeXml, Copy, Database, Files, Gauge, ImageIcon, KeyRound, Layers, Loader2, Maximize2, MessagesSquare, Monitor, Navigation, Network, Palette, PencilLine, PlayCircle, Plug, Plus, RefreshCw, Save, ScanSearch, Search, Server, ShieldCheck, SlidersHorizontal, Terminal, Trash2, X, type LucideIcon } from 'lucide-react';
+import { AlertCircle, BookOpen, Bot, Brain, Bug, ChartNoAxesCombined, ChevronDown, CircleCheck, ClipboardCheck, CodeXml, Copy, Database, Files, Gauge, ImageIcon, KeyRound, Layers, Loader2, Maximize2, MessagesSquare, Monitor, Navigation, Network, Palette, PencilLine, PlayCircle, Plug, Plus, RefreshCw, Save, ScanSearch, Search, Server, ShieldCheck, SlidersHorizontal, Terminal, Trash2, X, type LucideIcon } from 'lucide-react';
 import { CustomSelect } from '@/components/CustomSelect';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
 import dynamic from 'next/dynamic';
@@ -68,7 +72,7 @@ import { toolCapabilitySettings, toolConfigurationTargets, TOOL_CAPABILITY_SETTI
 import { createMediaTypeSettings, normalizeProviderMediaSettings, mediaModelTypeDefinitions, type MediaTypeSettings } from '@cjfclonedeep/capability-sdk/media/model-settings';
 import { type MediaModelKind, type MediaModelDriver } from '@cjfclonedeep/capability-sdk/media/models';
 import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
-import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { SortableContext, arrayMove, sortableKeyboardCoordinates, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CodedError, ERROR_CODES } from '@cjfclonedeep/capability-sdk';
 
 
@@ -335,47 +339,17 @@ const settingsSectionIcons: Record<string, LucideIcon> = {
   '地图': Navigation,
   '脱敏策略': ShieldCheck,
   '脱敏模型': Brain,
+  'capability:connectors': Network,
   '推理服务': Server,
   '调试与追踪': Bug,
 };
 
 const customRuntimeSettingKeys = new Set(['AGENT_COMMUNICATION_ALLOW_SEND', 'AGENT_DATA_ALLOW_WRITES']);
 
-function SettingsSecondaryNav({
-  activeId,
-  items,
-  label,
-  onChange,
-}: {
-  activeId: string;
-  items: SettingsSecondaryNavItem[];
-  label: string;
-  onChange: (id: string) => void;
-}) {
-  return (
-    <aside className="settings-secondary-nav">
-      <span className="settings-secondary-nav-label">{label}</span>
-      <nav aria-label={label}>
-        {items.map((item) => {
-          const Icon = settingsSectionIcons[item.id] || SlidersHorizontal;
-          return (
-            <button
-              aria-current={activeId === item.id ? 'page' : undefined}
-              className={activeId === item.id ? 'active' : undefined}
-              key={item.id}
-              onClick={() => onChange(item.id)}
-              type="button"
-            >
-              <Icon aria-hidden="true" size={16} />
-              <span>{item.label}</span>
-              {item.meta ? <small>{item.meta}</small> : null}
-            </button>
-          );
-        })}
-      </nav>
-    </aside>
-  );
-}
+const toolSettingsSections = [
+  { id: 'capability:overview', label: '工具列表', description: '统一管理工具的启用状态，点击齿轮配置。' },
+  { id: 'capability:connectors', label: 'MCP 服务', description: '连接 MCP 服务，发现并调用其提供的工具。' },
+] as const;
 
 function SettingsGroupCard({
   children,
@@ -399,30 +373,15 @@ function SettingsGroupCard({
     if (forceOpen) setExpanded(true);
   }, [forceOpen]);
   return (
-    <div className={`settings-group-card${expanded ? ' is-expanded' : ''}${className ? ` ${className}` : ''}`}>
-      <button
-        aria-expanded={expanded}
-        className="settings-group-card-head"
-        onClick={() => setExpanded((current) => !current)}
-        type="button"
-      >
-        <span className="settings-group-card-title">
-          <h3>{title}</h3>
-          {description ? <small>{description}</small> : null}
-        </span>
-        <span className="settings-group-card-summary">
-          {meta ? <small>{meta}</small> : null}
-          <ChevronDown aria-hidden="true" size={17} />
-        </span>
-      </button>
-      <div
-        aria-hidden={!expanded}
-        className="settings-group-card-body-frame"
-        inert={expanded ? undefined : true}
-      >
-        <div className="settings-group-card-body">{children}</div>
-      </div>
-    </div>
+    <SettingsDetailSection
+      className={className}
+      description={description}
+      disclosure={{ expanded, toggle: () => setExpanded(current => !current) }}
+      heading={title}
+      meta={meta}
+    >
+      {children}
+    </SettingsDetailSection>
   );
 }
 
@@ -721,33 +680,33 @@ function isSecret(item: RuntimeSettingRow) {
 export function EnvironmentSettings({
   activeTab: controlledActiveTab,
   defaultUserId = '1',
-  embedded = false,
   initialData,
   initialSection,
   onActiveTabChange,
+  onAutoSaveStateChange,
   onModelSaved,
   onRuntimeSettingsSaved,
   onSkillsChanged,
   personalMemoryRefreshToken = '',
+  presentation = 'management',
   showSectionTitles = true,
-  showTabs = true,
   userId,
 }: {
   activeTab?: SettingsTab;
   defaultUserId?: string;
-  embedded?: boolean;
   initialData?: EnvironmentSettingsInitialData;
   initialSection?: string;
   onActiveTabChange?: (tab: SettingsTab) => void;
+  onAutoSaveStateChange?: (state: SettingsAutoSaveState) => void;
   onModelSaved?: () => void;
   onRuntimeSettingsSaved?: () => void;
   onSkillsChanged?: () => void;
   personalMemoryRefreshToken?: string;
+  presentation?: 'workspace' | 'management';
   showSectionTitles?: boolean;
-  showTabs?: boolean;
   userId?: string;
 } = {}) {
-  const shouldLoadEnvironmentConfig = !controlledActiveTab
+  const shouldLoadEnvironmentConfig = presentation === 'workspace' || !controlledActiveTab
     || !['skills', 'memory', 'accounts', 'knowledge'].includes(controlledActiveTab);
   const { language, t } = useI18n();
   const { color: themeColor, mode: themeMode } = useTheme();
@@ -759,7 +718,9 @@ export function EnvironmentSettings({
   const itemsRef = useRef(items);
   const [modelConfig, setModelConfig] = useState<ModelConfig>(() => createModelConfig(initialData?.modelConfig));
   const [modelDraft, setModelDraft] = useState<ModelConfig>(() => createModelConfig(initialData?.modelConfig));
-  const [modelKind, setModelKind] = useState<'language' | MediaModelKind>('language');
+  type ModelPage = 'provider' | 'language' | MediaModelKind;
+  const [modelPage, setModelPage] = useState<ModelPage>('provider');
+  const modelKind = modelPage === 'provider' ? 'language' : modelPage;
   const [modelCapabilitiesEditor, setModelCapabilitiesEditor] = useState<{ provider: ModelProvider; model: string } | null>(null);
   const [selectedModelProvider, setSelectedModelProvider] = useState<ModelProvider>(() => (
     createModelConfig(initialData?.modelConfig).provider
@@ -796,7 +757,6 @@ export function EnvironmentSettings({
   const envFailedFingerprintRef = useRef('');
   const modelFailedFingerprintRef = useRef('');
   const [settingsSearch, setSettingsSearch] = useState('');
-  const [settingsSearchFocused, setSettingsSearchFocused] = useState(false);
   const [highlightedSettingKey, setHighlightedSettingKey] = useState('');
   const [activeSettingsSections, setActiveSettingsSections] = useState<Partial<Record<SettingsTab, string>>>({});
   const [sensitiveDataTestInput, setSensitiveDataTestInput] = useState('');
@@ -832,7 +792,8 @@ export function EnvironmentSettings({
   const visibleSettingsTabs = environmentSettingsTabsForUser(normalizedUserId, normalizedDefaultUserId);
   const requestedSourceTab = controlledActiveTab || internalActiveTab;
   const requestedActiveTab = requestedSourceTab === 'browser' ? 'capabilities' : requestedSourceTab;
-  const standaloneManagementTab = !showTabs && ['skills', 'memory', 'accounts', 'knowledge'].includes(requestedActiveTab);
+  const isWorkspace = presentation === 'workspace';
+  const standaloneManagementTab = !isWorkspace && ['skills', 'memory', 'accounts', 'knowledge'].includes(requestedActiveTab);
   const activeTab = standaloneManagementTab || visibleSettingsTabs.some((tab) => tab.id === requestedActiveTab) ? requestedActiveTab : 'general';
   const settingsRequestHeaders = useMemo<Record<string, string>>(() => ({}), []);
   const settingsCatalog = useSettingsCatalog(settingsRequestHeaders);
@@ -1031,6 +992,7 @@ export function EnvironmentSettings({
 
   function selectProvider(provider: ModelProvider) {
     setSelectedModelProvider(provider);
+    setModelPage('provider');
   }
 
   function reorderProviders({ active, over }: DragEndEvent) {
@@ -1154,7 +1116,7 @@ export function EnvironmentSettings({
         },
       },
     });
-    setSelectedModelProvider(provider);
+    selectProvider(provider);
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         providerListRef.current
@@ -2409,23 +2371,18 @@ export function EnvironmentSettings({
 
   function renderEnvSettingList(settings: VisibleEnvSetting[]) {
     return <>{settings.map(({ item, index, definition }) => (
-      <div
-        className={`settings-row settings-env-row${definition?.control === 'textarea' ? ' prompt-row' : ''}${highlightedSettingKey === item.key ? ' is-highlighted' : ''}`}
-        data-setting-control={definition?.control}
-        data-setting-key={item.key}
+      <SettingsFieldRow
         key={item.key}
-        tabIndex={-1}
+        settingKey={item.key}
+        control={definition?.control}
+        title={definition?.label ? t(definition.label) : item.key}
+        description={definition?.description ? t(definition.description) : t('网页配置项。')}
+        badge={<small className={`settings-apply-badge is-${definition?.applyMode || 'runtime'}`}>{t(definition?.applyMode === 'recreate' ? '自动更新实例' : '即时生效')}</small>}
+        note={<small className="settings-field-default" title={item.key}>{t('默认值')}：{displayDefaultValue(item.key, definition?.defaultValue || '', t)}</small>}
+        highlighted={highlightedSettingKey === item.key}
       >
-        <div className="env-name settings-row-copy">
-          <span className="settings-field-title-line">
-            <strong>{definition?.label ? t(definition.label) : item.key}</strong>
-            <small className={`settings-apply-badge is-${definition?.applyMode || 'runtime'}`}>{t(definition?.applyMode === 'recreate' ? '自动更新实例' : '即时生效')}</small>
-          </span>
-          <span>{definition?.description ? t(definition.description) : t('网页配置项。')}</span>
-          <small className="settings-field-default" title={item.key}>{t('默认值')}：{displayDefaultValue(item.key, definition?.defaultValue || '', t)}</small>
-        </div>
-        <div className="settings-row-control">{renderRuntimeControl(item, index)}</div>
-      </div>
+        {renderRuntimeControl(item, index)}
+      </SettingsFieldRow>
     ))}{settings.some(({ item }) => item.key === 'AI_SYSTEM_PROMPT_TEMPLATE') ? <AgentPromptSettingsHelp
       template={items.find(item => item.key === 'AI_SYSTEM_PROMPT_TEMPLATE')?.value || ''}
       variables={items.find(item => item.key === 'AI_SYSTEM_PROMPT_VARIABLES')?.value || '{}'}
@@ -2469,57 +2426,47 @@ export function EnvironmentSettings({
   }, [shouldLoadEnvironmentConfig]);
   const sensitiveDataEvaluationFingerprint = JSON.stringify(sensitiveDataEvaluationPayload(sensitiveDataEvaluationCases));
   const sensitiveDataEvaluationDirty = sensitiveDataEvaluationFingerprint !== JSON.stringify(sensitiveDataEvaluationPayload(savedSensitiveDataEvaluationCases));
+  const envSaveQueued = !loading && !loadError && !savingEnv && envDirty
+    && runtimeItemsFingerprint(items) !== envFailedFingerprintRef.current;
+  const modelSaveQueued = !loading && !loadError && !savingModel && modelDirty
+    && JSON.stringify(createModelConfig(modelDraft)) !== modelFailedFingerprintRef.current
+    && !modelProviderDefinitionsForConfig(modelDraft.providers).some(definition =>
+      duplicateExtraRequestParameterKeys(extraRequestParameterRows[definition.value] || []).length > 0);
+  const evaluationSaveQueued = sensitiveDataEvaluationLoaded && !savingSensitiveDataEvaluation
+    && sensitiveDataEvaluationDirty && !sensitiveDataEvaluationCases.some(item => !item.text.trim())
+    && sensitiveDataEvaluationFingerprint !== sensitiveDataEvaluationFailedFingerprintRef.current;
+  const autoSavePending = savingEnv || savingModel || savingSensitiveDataEvaluation
+    || envSaveQueued || modelSaveQueued || evaluationSaveQueued;
+  const autoSaveFailed = Boolean((envDirty && envAutoSaveError) || (modelDirty && modelAutoSaveError)
+    || (sensitiveDataEvaluationDirty && sensitiveDataEvaluationError));
+
+  useLayoutEffect(() => {
+    onAutoSaveStateChange?.(autoSavePending ? 'pending' : autoSaveFailed ? 'error' : 'idle');
+  }, [autoSaveFailed, autoSavePending, onAutoSaveStateChange]);
 
   useEffect(() => {
-    const fingerprint = runtimeItemsFingerprint(items);
-    if (
-      loading
-      || loadError
-      || savingEnv
-      || !envDirty
-      || fingerprint === envFailedFingerprintRef.current
-
-    ) return;
+    if (!envSaveQueued) return;
     const timeout = window.setTimeout(() => void saveEnv().catch(() => undefined), 700);
     return () => window.clearTimeout(timeout);
   // Saving is intentionally debounced from the complete settings snapshot.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [envDirty, items, loading, loadError, savingEnv]);
+  }, [envSaveQueued, items]);
 
   useEffect(() => {
-    const fingerprint = JSON.stringify(createModelConfig(modelDraft));
-    const hasDuplicateKeys = modelProviderDefinitionsForConfig(modelDraft.providers).some((definition) => (
-      duplicateExtraRequestParameterKeys(extraRequestParameterRows[definition.value] || []).length > 0
-    ));
-    if (
-      loading
-      || loadError
-      || savingModel
-      || !modelDirty
-      || hasDuplicateKeys
-      || fingerprint === modelFailedFingerprintRef.current
-
-    ) return;
+    if (!modelSaveQueued) return;
     const timeout = window.setTimeout(() => void saveModel().catch(() => undefined), 700);
     return () => window.clearTimeout(timeout);
   // Saving is intentionally debounced from the complete provider snapshot.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [extraRequestParameterRows, loading, loadError, modelDirty, modelDraft, savingModel]);
+  }, [extraRequestParameterRows, modelDraft, modelSaveQueued]);
 
   useEffect(() => {
-    if (
-      !sensitiveDataEvaluationLoaded
-      || savingSensitiveDataEvaluation
-      || !sensitiveDataEvaluationDirty
-      || sensitiveDataEvaluationCases.some((item) => !item.text.trim())
-      || sensitiveDataEvaluationFingerprint === sensitiveDataEvaluationFailedFingerprintRef.current
-
-    ) return;
+    if (!evaluationSaveQueued) return;
     const timeout = window.setTimeout(() => void saveSensitiveDataEvaluationCases().catch(() => undefined), 700);
     return () => window.clearTimeout(timeout);
   // Evaluation cases use the same debounced auto-save behavior as the other settings.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [savingSensitiveDataEvaluation, sensitiveDataEvaluationCases, sensitiveDataEvaluationDirty, sensitiveDataEvaluationFingerprint, sensitiveDataEvaluationLoaded]);
+  }, [evaluationSaveQueued, sensitiveDataEvaluationCases]);
 
   const editingModelConfig = modelDraft || modelConfig;
   const activeProvider = selectedModelProvider;
@@ -2580,7 +2527,10 @@ export function EnvironmentSettings({
     && envSettingIsContextuallyVisible(setting, envValues)
   ));
   const visibleEnvGroups = groupVisibleEnvSettings(visibleEnvItems);
-  const settingsSecondaryItems: SettingsSecondaryNavItem[] = [
+  const appearanceForm = form('appearance');
+  const settingsSecondaryItems: SettingsSecondaryNavItem[] = activeTab === 'capabilities'
+    ? toolSettingsSections.map(section => ({ id: section.id, label: t(section.label) }))
+    : [
     ...(activeTab === 'general' ? [{ id: 'general:appearance', label: t('基础设置') }] : []),
     ...(activeTab === 'sensitive-data' ? [{ id: 'sensitive:runtime', label: t('本地组件下载') }] : []),
     ...visibleEnvGroups.filter((group) => !integrationSettingsSections[group.title] && !browserRuntimeGroups.has(group.title) && group.title !== '工具开关').map((group) => ({
@@ -2612,16 +2562,34 @@ export function EnvironmentSettings({
       group: t('设置页面'),
       tab: tab.id,
     })),
-    ...configuredModelProviderDefinitions.map((provider) => ({
+    ...toolSettingsSections.map(section => ({
+      key: `tab:${section.id}`,
+      title: t(section.label),
+      description: t(section.description),
+      group: t('工具能力'),
+      section: section.id,
+      tab: 'capabilities' as const,
+    })),
+    ...visibleModelProviders.map((provider) => ({
       key: `tab:model:${provider.value}`,
-      title: t(provider.label),
+      title: editingModelConfig.providers?.[provider.value]?.displayName?.trim() || t(provider.label),
       description: t('模型供应商、模型列表和连接配置'),
       group: t('模型与供应商'),
       provider: provider.value,
       tab: 'model' as const,
     })),
+    ...appearanceForm.fields.map(field => ({
+      key: field.key,
+      title: t(field.label),
+      description: field.description ? t(field.description) : '',
+      group: t('基础设置'),
+      section: 'general:appearance',
+      tab: 'general' as const,
+    })),
     ...allEnvSettings
-      .filter((setting) => setting.definition?.hidden !== true && visibleSettingsTabs.some((tab) => tab.id === envSettingDisplayTab(setting)))
+      .filter(setting => setting.definition?.hidden !== true
+        && visibleSettingsTabs.some(tab => tab.id === envSettingDisplayTab(setting))
+        && !appearanceForm.fields.some(field => field.key === setting.item.key))
       .map((setting) => ({
         key: setting.item.key,
         title: t(setting.definition?.label || setting.item.key),
@@ -2641,7 +2609,6 @@ export function EnvironmentSettings({
       setActiveSettingsSections((current) => ({ ...current, [result.tab]: result.section }));
     }
     setSettingsSearch('');
-    setSettingsSearchFocused(false);
     selectTab(result.tab);
   }
 
@@ -2688,204 +2655,90 @@ export function EnvironmentSettings({
     </>;
   }
 
-  return (
-    <main className={embedded ? 'settings-workspace embedded' : 'settings-workspace'}>
-      {deleteModelProviderTarget ? <ConfirmDeleteModal
-        deleting={deletingModelProvider || savingModel}
-        description={t('将删除此供应商的模型、连接配置和访问密钥；如果它是默认供应商，将切换到其他可用供应商。')}
-        error={deleteModelProviderError}
-        id="delete-model-provider-title"
-        itemTitle={deleteModelProviderTarget.label}
-        onClose={() => { if (!deletingModelProvider && !savingModel) setDeleteModelProviderTarget(null); }}
-        onConfirm={deleteCustomModelProvider}
-        title={t('删除自定义供应商')}
-      /> : null}
-      {modelCapabilitiesEditor ? (
-        <ModelCapabilitiesModal
-          key={`${modelCapabilitiesEditor.provider}/${modelCapabilitiesEditor.model}`}
-          model={modelCapabilitiesEditor.model}
-          capabilities={modelCapabilities(modelDraft.providers[modelCapabilitiesEditor.provider], modelCapabilitiesEditor.provider, modelCapabilitiesEditor.model)}
-          onClose={() => setModelCapabilitiesEditor(null)}
-          onSave={saveModelCapabilities}
-        />
-      ) : null}
-      {embedded ? null : (
-        <header className="settings-header">
-          <Link className="ghost-link" href="/browser-chat">
-            <ArrowLeft size={15} />
-            {t('返回工作台')}
-          </Link>
-          <div>
-            <h1>{t('运行配置')}</h1>
-            <span>{t('模型、浏览器、敏感数据过滤、运行控制和调试参数全部在网页配置中管理。')}</span>
+
+  function renderSettingsNavigation() {
+    if (loading || loadError) return null;
+    if (activeTab === 'model') {
+      return (
+        <div className={workspaceStyles.providerNavigation}>
+          <div className={workspaceStyles.providerHeading}>
+            <span>{t('供应商')}</span>
+            <button
+              aria-label={t('新增 OpenAI 兼容 API')}
+              data-slot="button"
+              disabled={savingModel}
+              onClick={addOpenAICompatibleProvider}
+              title={t('新增 OpenAI 兼容 API')}
+              type="button"
+            ><Plus aria-hidden="true" size={17} /></button>
           </div>
-        </header>
-      )}
+          <div aria-label={t('供应商')} className={workspaceStyles.providerList} ref={providerListRef}>
+            <DndContext sensors={providerDragSensors} collisionDetection={closestCenter} onDragEnd={reorderProviders}>
+              <SortableContext items={visibleModelProviders.map(({ value }) => value)} strategy={verticalListSortingStrategy}>
+                {visibleModelProviders.map((provider) => {
+                  const settings = editingModelConfig.providers?.[provider.value];
+                  const enabled = settings?.enabled === true;
+                  return (
+                    <ModelProviderRow
+                      active={activeProvider === provider.value}
+                      enabled={enabled}
+                      model={settings?.defaultModel || provider.defaultModel}
+                      provider={provider.value}
+                      label={settings?.displayName?.trim() || t(provider.label)}
+                      key={provider.value}
+                      onSelect={() => selectProvider(provider.value)}
+                      deleteDisabled={savingModel || loading}
+                      onDelete={isOpenAICompatibleProvider(provider.value) ? () => {
+                        if (!isOpenAICompatibleProvider(provider.value)) return;
+                        setDeleteModelProviderError('');
+                        setDeleteModelProviderTarget({ provider: provider.value, label: settings?.displayName?.trim() || t(provider.label) });
+                      } : undefined}
+                    />
+                  );
+                })}
+              </SortableContext>
+            </DndContext>
+          </div>
+        </div>
+      );
+    }
+    if (!settingsSecondaryItems.length) return null;
+    return (
+      <SettingsSectionNav
+        activeId={activeSettingsSection}
+        items={settingsSecondaryItems.map(item => ({ ...item, icon: settingsSectionIcons[item.id] || SlidersHorizontal }))}
+        label={t('配置分组')}
+        onChange={section => setActiveSettingsSections(current => ({ ...current, [activeTab]: section }))}
+      />
+    );
+  }
 
-      <div className={showTabs ? 'settings-layout' : 'settings-layout no-tabs'}>
-        {showTabs ? (
-          <nav className="settings-tabs" aria-label={t('运行配置分类')}>
-            {visibleSettingsTabs.map((tab) => (
-              <button className={activeTab === tab.id ? 'active' : undefined} key={tab.id} onClick={() => selectTab(tab.id)} type="button">
-                {t(tab.label)}
-              </button>
-            ))}
-          </nav>
-        ) : null}
-
-        <div className="settings-content">
-          {showTabs ? (
-            <div className="settings-command-bar">
-              <div className="settings-global-search">
-                <InputGroup fullWidth>
-                  <InputGroup.Prefix><Search aria-hidden="true" size={17} /></InputGroup.Prefix>
-                  <InputGroup.Input
-                    aria-label={t('搜索设置')}
-                    onBlur={() => window.setTimeout(() => setSettingsSearchFocused(false), 120)}
-                    onChange={(event) => setSettingsSearch(event.target.value)}
-                    onFocus={() => setSettingsSearchFocused(true)}
-                    placeholder={t('搜索设置、参数或功能')}
-                    type="search"
-                    value={settingsSearch}
-                  />
-                  {settingsSearch ? (
-                    <InputGroup.Suffix>
-                      <button aria-label={t('清除搜索')} onClick={() => setSettingsSearch('')} type="button"><X size={15} /></button>
-                    </InputGroup.Suffix>
-                  ) : null}
-                </InputGroup>
-                {settingsSearchFocused && normalizedSettingsSearch ? (
-                  <div className="settings-search-results">
-                    {settingsSearchResults.length ? settingsSearchResults.map((result) => (
-                      <button key={`${result.tab}:${result.key}`} onClick={() => openSettingsSearchResult(result)} type="button">
-                        <span><strong>{result.title}</strong><small>{result.description}</small></span>
-                        <em>{result.group}</em>
-                      </button>
-                    )) : <div className="settings-search-empty">{t('没有找到相关设置')}</div>}
-                  </div>
-                ) : null}
-              </div>
-              <div className="settings-save-state">
-                {activeTab === 'model' ? (
-                  <DataTransferButtons
-
-                    disabled={savingModel || loading}
-                    kind="model"
-                    onImported={reloadModelConfigAfterImport}
-                  />
-                ) : null}
-                {loadError ? <span className="is-error">{t('读取设置失败')}</span> : activeTab === 'general' && preferenceStatus !== 'saved' ? (
-                  <span className={preferenceStatus === 'error' ? 'is-error' : 'is-saving'}>{t(preferenceStatus === 'error' ? '自动保存失败，修改后重试' : '正在自动保存')}</span>
-                ) : activeTab === 'model' ? (
-                  <span className={modelAutoSaveError ? 'is-error' : savingModel ? 'is-saving' : modelDirty ? 'is-dirty' : 'is-saved'} title={modelAutoSaveError || undefined}>
-                    {savingModel ? <Loader2 className="spin" size={14} /> : <span />}
-                    {t(modelAutoSaveError ? '自动保存失败，修改后重试' : savingModel ? '正在自动保存' : modelDirty ? '等待自动保存' : '已自动保存')}
-                  </span>
-                ) : activeTabUsesEnvSave ? (
-                  <span className={envAutoSaveError ? 'is-error' : savingEnv ? 'is-saving' : envDirty ? 'is-dirty' : 'is-saved'} title={envAutoSaveError || undefined}>
-                    {savingEnv ? <Loader2 className="spin" size={14} /> : <span />}
-                    {t(envAutoSaveError ? '自动保存失败，修改后重试' : savingEnv ? '正在自动保存' : envDirty ? '等待自动保存' : '已自动保存')}
-                  </span>
-                ) : <span className="is-saved"><CircleCheck size={14} />{t(activeTab === 'general' ? '更改自动保存' : '此页面单独保存')}</span>}
-              </div>
-            </div>
-          ) : null}
-          {loading ? (
-            <section className="settings-loading-panel" role="status" aria-live="polite">
-              <LiquidGlassLoader />
-              <div>
-                <h2>{t('正在读取运行配置')}</h2>
-                <span>{t('正在加载模型、浏览器、敏感数据过滤、运行控制和调试参数。')}</span>
-              </div>
-            </section>
-          ) : loadError ? (
-            <section className="settings-loading-panel" role="alert">
-              <AlertCircle size={24} />
-              <div><h2>{t('读取设置失败')}</h2><span>{loadError}</span></div>
-              <button type="button" className="ui-button ui-button--neutral" onClick={() => void load()}><RefreshCw size={16} />{t('重试')}</button>
-            </section>
-          ) : (
-            <>
-          {activeTab === 'general' ? (
-            <section>
-              <div className="settings-detail-workspace">
-                <SettingsSecondaryNav
-                  activeId={activeSettingsSection}
-                  items={settingsSecondaryItems}
-                  label={t('设置项')}
-                  onChange={section => setActiveSettingsSections(current => ({ ...current, general: section }))}
-                />
-                {activeSettingsSection === 'general:appearance' ? <SettingsFields form={form('appearance')}
-                  values={{ UI_BRAND_PREFIX: brandPrefix, UI_BRAND_TEXT: brandText, UI_LANGUAGE: language, UI_THEME_COLOR: themeColor, UI_THEME_MODE: themeMode }}
-                  onChange={(key, value) => updateSettingsPreference(key, value)} /> : activeEnvGroup ? <SettingsDetailSection heading={t(activeEnvGroup.title)} description={t('{count} 项设置，修改后自动保存。', { count: activeEnvGroup.items.length })}>
-                  {renderEnvSettingList(activeEnvGroup.items)}
-                </SettingsDetailSection> : null}
-              </div>
-            </section>
-          ) : null}
-
-          {activeTab === 'model' ? (
-            <section className="settings-model-section">
-              <div className="settings-model-workspace">
-                <aside className="settings-provider-rail">
-                  <div className="settings-provider-rail-head">
-                    <strong>{t('供应商')}</strong>
-                    <span>{t('{count} 个可用入口', { count: visibleModelProviders.length })}</span>
-                    <button
-                      aria-label={t('新增 OpenAI 兼容 API')}
-                      className="browser-chat-section-create settings-provider-create"
-                      onClick={addOpenAICompatibleProvider}
-                      title={t('新增 OpenAI 兼容 API')}
-                      type="button"
-                    >
-                      <Plus size={18} />
-                    </button>
-                  </div>
-                  <div className="settings-provider-list" ref={providerListRef}>
-                    <DndContext sensors={providerDragSensors} collisionDetection={closestCenter} onDragEnd={reorderProviders}>
-                      <SortableContext items={visibleModelProviders.map(({ value }) => value)} strategy={rectSortingStrategy}>
-                        {visibleModelProviders.map((provider) => {
-                          const settings = editingModelConfig.providers?.[provider.value];
-                          const enabled = settings?.enabled === true;
-                          return (
-                            <ModelProviderRow
-                              active={activeProvider === provider.value}
-                              enabled={enabled}
-                              model={settings?.defaultModel || provider.defaultModel}
-                              provider={provider.value}
-                              label={settings?.displayName?.trim() || t(provider.label)}
-                              key={provider.value}
-                              onSelect={() => selectProvider(provider.value)}
-                              deleteDisabled={savingModel || loading}
-                              onDelete={isOpenAICompatibleProvider(provider.value) ? () => {
-                                if (!isOpenAICompatibleProvider(provider.value)) return;
-                                setDeleteModelProviderError('');
-                                setDeleteModelProviderTarget({ provider: provider.value, label: settings?.displayName?.trim() || t(provider.label) });
-                              } : undefined}
-                            />
-                          );
-                        })}
-                      </SortableContext>
-                    </DndContext>
-                  </div>
-                </aside>
-                <div className="settings-model-detail">
-                <SettingsFields form={form('provider.basic')}
-                  values={{ ...activeProviderSettings, provider: editingModelConfig.provider }}
-                  fieldOptions={{
-                    provider: { options: visibleModelProviders.map(provider => ({ label: editingModelConfig.providers?.[provider.value]?.displayName?.trim() || provider.label, value: provider.value })) },
-                    displayName: { placeholder: activeProviderOption.label },
-                    apiKey: { description: activeProviderOption.keyLabel },
-                  }}
-                  secretPreview={activeProviderSettings.apiKeyPreview || (activeProviderSettings.hasApiKey ? '••••••••••••' : undefined)}
-                  secretSource={{ kind: 'provider', provider: activeProvider }} headers={settingsRequestHeaders}
-                  onChange={(key, value) => key === 'provider' ? selectDefaultProvider(value as ModelProvider)
-                    : updateActiveProviderSettings({ [key]: key === 'enabled' ? value === 'true' : value })} />
-              <div className="settings-model-types" role="tablist" aria-label={t('模型类型')}>
-                {([{ id: 'language', label: '对话模型' }, ...mediaModelTypeDefinitions] as const).map((item) => (
-                  <button key={item.id} type="button" role="tab" aria-selected={modelKind === item.id} className={modelKind === item.id ? 'active' : ''} onClick={() => setModelKind(item.id)}>{t(item.label)}</button>
-                ))}
-              </div>
+  function renderModelPage() {
+    const providerName = activeProviderSettings.displayName?.trim() || t(activeProviderOption.label);
+    return (
+      <Tabs className={workspaceStyles.providerPage} selectedKey={modelPage} onSelectionChange={key => setModelPage(key as ModelPage)}>
+        <h3 className={workspaceStyles.providerTitle}>{providerName}</h3>
+        <TabList aria-label={t('模型与供应商')} className={workspaceStyles.providerTabs}>
+          <Tab id="provider">{t('供应商设置')}</Tab>
+          <Tab id="language">{t('对话模型')}</Tab>
+          {mediaModelTypeDefinitions.map(item => <Tab id={item.id} key={item.id}>{t(item.label)}</Tab>)}
+        </TabList>
+        <TabPanel className={workspaceStyles.providerPanel} id="provider" key={activeProvider}>
+          <SettingsFields form={form('provider.basic')}
+            values={{ ...activeProviderSettings, provider: editingModelConfig.provider }}
+            fieldOptions={{
+              provider: { options: visibleModelProviders.map(provider => ({ label: editingModelConfig.providers?.[provider.value]?.displayName?.trim() || provider.label, value: provider.value })) },
+              displayName: { placeholder: activeProviderOption.label },
+              apiKey: { description: activeProviderOption.keyLabel },
+            }}
+            secretPreview={activeProviderSettings.apiKeyPreview || (activeProviderSettings.hasApiKey ? '••••••••••••' : undefined)}
+            secretSource={{ kind: 'provider', provider: activeProvider }} headers={settingsRequestHeaders}
+            onChange={(key, value) => key === 'provider' ? selectDefaultProvider(value as ModelProvider)
+              : updateActiveProviderSettings({ [key]: key === 'enabled' ? value === 'true' : value })} />
+        </TabPanel>
+        {(['language', ...mediaModelTypeDefinitions.map(item => item.id)] as const).map(kind => (
+          <TabPanel className={workspaceStyles.providerPanel} id={kind} key={activeProvider + kind}>
+            {modelPage === kind ? (
               <ModelTypeSettings
                 key={activeProvider + modelKind}
                 provider={activeProvider}
@@ -2926,102 +2779,172 @@ export function EnvironmentSettings({
               >
                 {renderMediaForm('generation')}
               </ModelTypeSettings>
-                </div>
-              </div>
-            </section>
-          ) : null}
+            ) : null}
+          </TabPanel>
+        ))}
+      </Tabs>
+    );
+  }
 
-          {activeTab === 'skills' ? <SkillsManager onChanged={onSkillsChanged} showTitle={showSectionTitles} userId={normalizedUserId} /> : null}
+  function renderEnvironmentGroup() {
+    if (!activeEnvGroup) return <p className={workspaceStyles.empty}>{t('这个分类暂无配置。')}</p>;
+    const heading = t(activeEnvGroup.title);
+    const description = t('{count} 项设置，修改后自动保存。', { count: activeEnvGroup.items.length });
+    return (
+      <SettingsDetailSection heading={heading} description={description}>
+        {groupEnvSettingCards(activeEnvGroup.items).length > 1 ? renderEnvSettingCards(activeEnvGroup.items) : renderEnvSettingList(activeEnvGroup.items)}
+      </SettingsDetailSection>
+    );
+  }
 
-          {activeTab === 'knowledge' ? <KnowledgeSettings  /> : null}
-
-          {activeTab === 'memory' ? (
-            <div className="settings-memory-page">
-              {renderPersonalMemoryPanel()}
-              {visibleEnvGroups.length ? (
-                <section className="settings-secondary-section">
-                  <div className="settings-subsection-head">
-                    <div>
-                      <h3>{t('记忆运行策略')}</h3>
-                      <span>{t('控制记忆提炼、召回数量和注入上下文的预算。')}</span>
-                    </div>
-                  </div>
-                  <div className="settings-group-stack">
-                    {visibleEnvGroups.map((group) => (
-                      <SettingsGroupCard forceOpen={group.items.some(({ item }) => item.key === highlightedSettingKey)} key={group.title} meta={t('{count} 项设置', { count: group.items.length })} title={t(group.title)}>
-                        {group.items.map(({ item, index, definition }) => (
-                          <div
-                            className={`settings-row settings-env-row${highlightedSettingKey === item.key ? ' is-highlighted' : ''}`}
-                            data-setting-control={definition?.control}
-                            data-setting-key={item.key}
-                            key={item.key}
-                            tabIndex={-1}
-                          >
-                            <div className="env-name settings-row-copy">
-                              <span className="settings-field-title-line">
-                                <strong>{definition?.label ? t(definition.label) : item.key}</strong>
-                                <small className={`settings-apply-badge is-${definition?.applyMode || 'runtime'}`}>{t(definition?.applyMode === 'recreate' ? '自动更新实例' : '即时生效')}</small>
-                              </span>
-                              <span>{definition?.description ? t(definition.description) : t('网页配置项。')}</span>
-                              <small className="settings-field-default">{t('默认值')}：{displayDefaultValue(item.key, definition?.defaultValue || '', t)}</small>
-                            </div>
-                            <div className="settings-row-control">{renderRuntimeControl(item, index)}</div>
-                          </div>
-                        ))}
-                      </SettingsGroupCard>
-                    ))}
-                  </div>
-                </section>
-              ) : null}
-            </div>
-          ) : null}
-
-          {activeTab === 'accounts' ? renderLoginAccountsPanel() : null}
-
-          {activeTab === 'capabilities' ? <ManagedToolSettings
-            items={items} onChange={updateToolCapability}
-            saving={savingEnv} onSave={saveEnv} renderConfiguration={renderToolConfiguration}
-            openTool={Object.keys(toolConfigurationTargets).find(name => toolConfigurationTargets[name] === activeSettingsSections.capabilities)}
-            onConfigurationClosed={() => setActiveSettingsSections(current => ({ ...current, capabilities: 'capability:overview' }))}
-          /> : null}
-
-          {activeTab !== 'capabilities' && activeTab !== 'general' && activeTab !== 'model' && activeTab !== 'skills' && activeTab !== 'memory' && activeTab !== 'accounts' && activeTab !== 'knowledge' ? (
-            <section>
-              <div className="settings-detail-workspace">
-                <SettingsSecondaryNav
-                  activeId={activeSettingsSection}
-                  items={settingsSecondaryItems}
-                  label={t('配置分组')}
-                  onChange={(section) => setActiveSettingsSections((current) => ({ ...current, [activeTab]: section }))}
-                />
-                <div className="settings-detail-content">
-                  {activeSettingsSection === 'sensitive:test' ? renderSensitiveDataToolPanel('test') : null}
-                  {activeSettingsSection === 'sensitive:runtime' ? <SensitiveDataRuntimeSettings /> : null}
-                  {activeSettingsSection === 'sensitive:evaluation' ? renderSensitiveDataToolPanel('evaluation') : null}
-
-                  {activeEnvGroup && groupEnvSettingCards(activeEnvGroup.items).length > 1 ? (
-                    <section className="settings-capability-page">
-                      <header className="settings-capability-head">
-                        <h3>{t(activeEnvGroup.title)}</h3>
-                        <p>{t('{count} 项设置，修改后自动保存。', { count: activeEnvGroup.items.length })}</p>
-                      </header>
-                      {renderEnvSettingCards(activeEnvGroup.items)}
-                    </section>
-                  ) : activeEnvGroup ? (
-                    <SettingsDetailSection heading={t(activeEnvGroup.title)} description={t('{count} 项设置，修改后自动保存。', { count: activeEnvGroup.items.length })}>
-                      {renderEnvSettingList(activeEnvGroup.items)}
-                    </SettingsDetailSection>
-                  ) : null}
-
-                  {!activeSettingsSection ? <div className="empty-state">{t('这个分类暂无配置。')}</div> : null}
-                </div>
-              </div>
-            </section>
-          ) : null}
-            </>
-          )}
-        </div>
+  function renderActivePage() {
+    if (loading) return (
+      <div className={workspaceStyles.pending} role="status">
+        <Loader2 aria-hidden="true" className="spin" size={21} />
+        <span>{t('正在读取运行配置')}</span>
       </div>
-    </main>
+    );
+    if (loadError) return (
+      <div className={workspaceStyles.pending} role="alert">
+        <AlertCircle aria-hidden="true" size={22} />
+        <div><strong>{t('读取设置失败')}</strong><p>{loadError}</p></div>
+        <button type="button" className="ui-button ui-button--neutral" onClick={() => void load()}><RefreshCw size={16} />{t('重试')}</button>
+      </div>
+    );
+
+    switch (activeTab) {
+      case 'general':
+        return activeSettingsSection === 'general:appearance' ? (
+          <SettingsFields
+            form={appearanceForm}
+            values={{ UI_BRAND_PREFIX: brandPrefix, UI_BRAND_TEXT: brandText, UI_LANGUAGE: language, UI_THEME_COLOR: themeColor, UI_THEME_MODE: themeMode }}
+            onChange={(key, value) => updateSettingsPreference(key, value)}
+          />
+        ) : renderEnvironmentGroup();
+      case 'model':
+        return renderModelPage();
+      case 'knowledge':
+        return <KnowledgeSettings />;
+      case 'capabilities':
+        return (
+          <ManagedToolSettings
+            items={items}
+            onChange={updateToolCapability}
+            onConfigurationClosed={() => setActiveSettingsSections(current => ({ ...current, capabilities: 'capability:overview' }))}
+            onSave={saveEnv}
+            openTool={Object.keys(toolConfigurationTargets).find(name => toolConfigurationTargets[name] === activeSettingsSections.capabilities)}
+            renderConfiguration={renderToolConfiguration}
+            saving={savingEnv}
+            section={activeSettingsSection === 'capability:connectors' ? 'connectors' : 'tools'}
+          />
+        );
+      case 'skills':
+        return <SkillsManager onChanged={onSkillsChanged} showTitle={showSectionTitles} userId={normalizedUserId} />;
+      case 'accounts':
+        return renderLoginAccountsPanel();
+      case 'memory':
+        return (
+          <div className="settings-memory-page">
+            {renderPersonalMemoryPanel()}
+            {visibleEnvGroups.length ? (
+              <section className="settings-secondary-section">
+                <div className="settings-subsection-head">
+                  <div>
+                    <h3>{t('记忆运行策略')}</h3>
+                    <span>{t('控制记忆提炼、召回数量和注入上下文的预算。')}</span>
+                  </div>
+                </div>
+                <div className="settings-group-stack">
+                  {visibleEnvGroups.map((group) => (
+                    <SettingsGroupCard forceOpen={group.items.some(({ item }) => item.key === highlightedSettingKey)} key={group.title} meta={t('{count} 项设置', { count: group.items.length })} title={t(group.title)}>
+                      {renderEnvSettingList(group.items)}
+                    </SettingsGroupCard>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+          </div>
+        );
+      case 'sensitive-data':
+        if (activeSettingsSection === 'sensitive:test') return renderSensitiveDataToolPanel('test');
+        if (activeSettingsSection === 'sensitive:evaluation') return renderSensitiveDataToolPanel('evaluation');
+        if (activeSettingsSection === 'sensitive:runtime') return <SensitiveDataRuntimeSettings />;
+        return renderEnvironmentGroup();
+      default:
+        return renderEnvironmentGroup();
+    }
+  }
+
+  function renderSaveStatus() {
+    if (loading) return null;
+    if (loadError) return <span data-state="error"><AlertCircle aria-hidden="true" size={14} />{t('读取设置失败')}</span>;
+    if (activeTab === 'general' && preferenceStatus !== 'saved') {
+      return preferenceStatus === 'error'
+        ? <span data-state="error"><AlertCircle aria-hidden="true" size={14} />{t('自动保存失败，修改后重试')}</span>
+        : <span><Loader2 aria-hidden="true" className="spin" size={14} />{t('正在自动保存')}</span>;
+    }
+    if (activeTab === 'model' || activeTabUsesEnvSave) {
+      const model = activeTab === 'model';
+      const error = model ? modelAutoSaveError : envAutoSaveError;
+      const saving = model ? savingModel : savingEnv;
+      const dirty = model ? modelDirty : envDirty;
+      if (error) return <span data-state="error" title={error}><AlertCircle aria-hidden="true" size={14} />{t('自动保存失败，修改后重试')}</span>;
+      if (saving) return <span><Loader2 aria-hidden="true" className="spin" size={14} />{t('正在自动保存')}</span>;
+      if (dirty) return <span data-state="notice">{t('等待自动保存')}</span>;
+      return <span><CircleCheck aria-hidden="true" size={14} />{t('已自动保存')}</span>;
+    }
+    return activeTab === 'general' ? <span><CircleCheck aria-hidden="true" size={14} />{t('更改自动保存')}</span> : null;
+  }
+
+  if (!isWorkspace) {
+    return <div className="settings-workspace embedded">
+      <div className="settings-layout no-tabs">
+        <div className="settings-content">{renderActivePage()}</div>
+      </div>
+    </div>;
+  }
+
+  return (
+    <>
+      {deleteModelProviderTarget ? <ConfirmDeleteModal
+        deleting={deletingModelProvider || savingModel}
+        description={t('将删除此供应商的模型、连接配置和访问密钥；如果它是默认供应商，将切换到其他可用供应商。')}
+        error={deleteModelProviderError}
+        id="delete-model-provider-title"
+        itemTitle={deleteModelProviderTarget.label}
+        onClose={() => { if (!deletingModelProvider && !savingModel) setDeleteModelProviderTarget(null); }}
+        onConfirm={deleteCustomModelProvider}
+        title={t('删除自定义供应商')}
+      /> : null}
+      {modelCapabilitiesEditor ? (
+        <ModelCapabilitiesModal
+          key={`${modelCapabilitiesEditor.provider}/${modelCapabilitiesEditor.model}`}
+          model={modelCapabilitiesEditor.model}
+          capabilities={modelCapabilities(modelDraft.providers[modelCapabilitiesEditor.provider], modelCapabilitiesEditor.provider, modelCapabilitiesEditor.model)}
+          onClose={() => setModelCapabilitiesEditor(null)}
+          onSave={saveModelCapabilities}
+        />
+      ) : null}
+      <SettingsWorkspace
+        activeTab={activeTab}
+        tabs={visibleSettingsTabs}
+        onTabChange={selectTab}
+        navigation={renderSettingsNavigation()}
+        actions={activeTab === 'model' ? <DataTransferButtons disabled={savingModel || loading} kind="model" onImported={reloadModelConfigAfterImport} /> : undefined}
+        status={renderSaveStatus()}
+        viewKey={`${activeTab}:${activeSettingsSection}:${activeTab === 'model' ? activeProvider + modelPage : ''}`}
+        search={settingsSearch}
+        onSearchChange={setSettingsSearch}
+        searchResults={settingsSearchResults.map(result => ({
+          id: `${result.tab}:${result.key}`,
+          title: result.title,
+          detail: result.description,
+          group: result.group,
+          select: () => openSettingsSearchResult(result),
+        }))}
+      >
+        {renderActivePage()}
+      </SettingsWorkspace>
+    </>
   );
 }

@@ -14,13 +14,12 @@
   --navigation-selected-foreground: #dedede;
 }
 
-html :is(.browser-chat-sidebar, .settings-secondary-nav, .settings-provider-list, .settings-view-tabs, .settings-model-types, .settings-capability-tabs, .settings-tabs, .custom-select-menu) {
+html :is(.browser-chat-sidebar, .custom-select-menu) {
   --menu-selected-bg: var(--navigation-selected-bg);
   --menu-selected-foreground: var(--navigation-selected-foreground);
 }
 
-html :is(.workspace-mode-tabs [data-slot="tabs-tab"], .browser-chat-subnav button, .settings-secondary-nav button, .settings-provider-select, .settings-model-types button, .settings-view-tabs button, .settings-capability-tabs button),
-html .settings-workspace-route .browser-chat-settings-pane .settings-tabs button {
+html :is(.workspace-mode-tabs [data-slot="tabs-tab"], .browser-chat-subnav button) {
   font: var(--navigation-font-weight) var(--navigation-font-size) / var(--navigation-line-height) var(--navigation-font-family);
   letter-spacing: normal;
 }
@@ -49,28 +48,12 @@ html .workspace-sidebar-archive-row.active .workspace-sidebar-archive-row-title 
   font-weight: var(--navigation-selected-font-weight);
 }
 
-html .settings-workspace-route .browser-chat-settings-pane .settings-tabs button.active {
-  background: var(--menu-selected-bg);
-  color: var(--menu-selected-foreground);
+html .custom-select-option[aria-selected="true"] .custom-select-option-copy > b {
   font-weight: var(--navigation-selected-font-weight);
 }
 
-html .settings-workspace-route .browser-chat-settings-pane .settings-tabs button:hover:not(.active) {
-  background: var(--menu-hover-bg);
-}
-
-html .custom-select-option[aria-selected="true"] .custom-select-option-copy > b,
-html .custom-select-submenu-option[aria-pressed="true"] {
-  font-weight: var(--navigation-selected-font-weight);
-}
-
-html :is(.settings-secondary-nav button.active, .settings-provider-row.active) small,
 html .custom-select-option[aria-selected="true"] .custom-select-option-copy > small,
 html .workspace-sidebar-archive-row.active :is(.workspace-sidebar-archive-row-title, .workspace-sidebar-archive-row-meta, .workspace-sidebar-archive-row-open, .workspace-sidebar-archive-row-action) {
-  color: var(--menu-selected-foreground);
-}
-
-html .settings-provider-row.active .settings-provider-drag-handle {
   color: var(--menu-selected-foreground);
 }
 
@@ -169,9 +152,9 @@ html .settlement-modal.settlement-modal .app-modal-body {
   flex: 1 1 auto;
   margin: 0;
   min-height: 0;
-  overflow-y: auto;
+  overflow-y: var(--app-modal-body-overflow-y, auto);
   overscroll-behavior: contain;
-  padding: 26px 28px !important;
+  padding: var(--app-modal-body-padding, 26px 28px) !important;
 }
 
 html .settlement-modal.settlement-modal .app-modal-footer {
@@ -272,7 +255,7 @@ html .settlement-delete-modal .app-modal-body > [role="alert"] { color: var(--da
   html .settlement-modal.settlement-modal { border-radius: 18px; max-height: calc(100dvh - 24px); }
   html .settlement-modal.settlement-modal .app-modal-header { padding: 20px 54px 20px 20px; }
   html .settlement-modal.settlement-modal .app-modal-header :is(h2, [data-slot="heading"], .ui-modal-title) { font-size: 19px; }
-  html .settlement-modal.settlement-modal .app-modal-body { padding: 20px !important; }
+  html .settlement-modal.settlement-modal .app-modal-body { padding: var(--app-modal-body-padding, 20px) !important; }
   html .settlement-modal.settlement-modal .app-modal-footer { padding: 16px 20px; }
   html .settlement-modal.settlement-modal :is(.settlement-modal-close, [data-slot="modal-close-trigger"], [data-slot="alert-dialog-close-trigger"]) { top: 17px; right: 14px; }
 }

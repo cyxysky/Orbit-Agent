@@ -6,6 +6,7 @@ import { GripVertical, Trash2 } from 'lucide-react';
 import { ModelBrandIcon } from '@/components/ModelBrandIcon';
 import { useI18n } from '@/i18n/I18nProvider';
 import type { ModelProvider } from '@/server/ai/schemas/runtime.schema';
+import styles from './SettingsWorkspace.module.css';
 
 export function ModelProviderRow({ provider, model, active, enabled, label, onSelect, onDelete, deleteDisabled }: {
   provider: ModelProvider;
@@ -23,7 +24,9 @@ export function ModelProviderRow({ provider, model, active, enabled, label, onSe
   return (
     <div
       ref={setNodeRef}
-      className={`settings-provider-row${active ? ' active' : ''}${isDragging ? ' is-dragging' : ''}`}
+      className={styles.providerRow}
+      data-active={active || undefined}
+      data-dragging={isDragging || undefined}
       style={{ transform: CSS.Transform.toString(transform), transition }}
     >
       <button
@@ -31,7 +34,8 @@ export function ModelProviderRow({ provider, model, active, enabled, label, onSe
         {...listeners}
         ref={setActivatorNodeRef}
         aria-label={t('拖拽排序：{name}', { name: label })}
-        className="settings-provider-drag-handle"
+        className={styles.providerGrip}
+        data-slot="button"
         title={t('拖拽排序')}
         type="button"
       >
@@ -40,20 +44,21 @@ export function ModelProviderRow({ provider, model, active, enabled, label, onSe
       <button
         aria-current={active ? 'true' : undefined}
         aria-label={`${label}，${status}`}
-        className="settings-provider-select"
+        className={styles.providerChoice}
         data-provider={provider}
+        data-slot="button"
         onClick={onSelect}
         title={label}
         type="button"
       >
-        <span aria-hidden="true" className="settings-provider-icon"><ModelBrandIcon model={model} provider={provider} /></span>
-        <span className="settings-provider-copy"><strong>{label}</strong><small>{status}</small></span>
-        <span aria-hidden="true" className={`settings-provider-status${enabled ? ' is-enabled' : ''}`} />
+        <span aria-hidden="true" className={styles.providerLogo}><ModelBrandIcon model={model} provider={provider} /></span>
+        <span className={styles.providerText}><strong>{label}</strong><small>{status}</small></span>
       </button>
       {onDelete ? (
         <button
           aria-label={t('删除供应商：{name}', { name: label })}
-          className="settings-provider-delete"
+          className={styles.providerDelete}
+          data-slot="button"
           disabled={deleteDisabled}
           onClick={onDelete}
           title={t('删除自定义供应商')}

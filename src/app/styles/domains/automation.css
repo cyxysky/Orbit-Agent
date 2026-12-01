@@ -1002,6 +1002,12 @@
   margin-bottom: 6px;
 }
 
+.automation-loading-lines,
+.automation-loading-content .execution-latest-output {
+  display: grid;
+  gap: 8px;
+}
+
 .automation-case-detail {
   display: grid;
   gap: 30px;

@@ -2,22 +2,28 @@
 
 import { useEffect, useRef } from 'react';
 import { Button } from '@heroui/react/button';
+import { useSearchParams } from 'next/navigation';
+import { AutomationContentSkeleton, AutomationHistoryPane, AutomationPageHeader } from '@/components/AutomationLayout';
 import { WorkspaceNavigationSidebar } from '@/components/WorkspaceSidebar';
-import { WorkspacePageSkeleton } from '@/components/WorkspacePageSkeleton';
-import { BrowserChatLoadingSkeleton } from '@/components/BrowserChatLoadingSkeleton';
+import { BrowserChatLoadingArchive, BrowserChatWorkspaceSkeleton } from '@/components/BrowserChatLoadingSkeleton';
 import { useWorkspaceAccess } from '@/components/WorkspaceAccessProvider';
 import type { WorkspacePath } from '@/components/workspace-navigation-context';
 import { useSidebarCollapsed } from '@/hooks/useSidebarCollapsed';
 import { useTheme } from '@/theme/ThemeProvider';
 import { useI18n } from '@/i18n/I18nProvider';
+import '@/app/styles/domains/browser-chat.css';
+import '@/app/styles/domains/automation-workspace.css';
+import '@/app/styles/domains/automation-execution-history.css';
 import styles from './WorkspaceLoadingShell.module.css';
 
-const titles: Record<WorkspacePath, string> = {
-  '/browser-chat': '对话模式', '/automation': '自动化', '/admin/ai-operations': 'AI 运营中心', '/settings': '设置',
+type GenericWorkspacePath = Exclude<WorkspacePath, '/admin/ai-operations'>;
+
+const titles: Record<GenericWorkspacePath, string> = {
+  '/browser-chat': '对话模式', '/automation': '自动化',
 };
 
 export function WorkspaceLoadingShell({ route, initialSidebarCollapsed, error, onRetry, focusHeading = false, pending = false }: {
-  route: WorkspacePath;
+  route: GenericWorkspacePath;
   initialSidebarCollapsed?: boolean;
   error?: string;
   onRetry?: () => void;
@@ -25,27 +31,25 @@ export function WorkspaceLoadingShell({ route, initialSidebarCollapsed, error, o
   pending?: boolean;
 }) {
   const { t } = useI18n();
+  const searchParams = useSearchParams();
   const { mode, setMode } = useTheme();
   const access = useWorkspaceAccess();
   const initialCollapsed = initialSidebarCollapsed ?? access.initialSidebarCollapsed;
   const { collapsed, toggle } = useSidebarCollapsed(initialCollapsed);
-  const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { if (focusHeading) heading.current?.focus({ preventScroll: true }); }, [focusHeading, route]);
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => { if (focusHeading) main.current?.focus({ preventScroll: true }); }, [focusHeading, route]);
   const isChat = route === '/browser-chat';
-  const variant = route === '/admin/ai-operations' ? 'overview' : route === '/settings' ? 'settings' : 'list';
-  const label = t('正在切换界面');
-  return <div className={`browser-chat-shell ${styles.shell}`} data-workspace-pending={pending ? route : undefined}>
-    <section className={`browser-chat-layout ${styles.layout}${collapsed ? ' sidebar-collapsed' : ''}`}>
-      <WorkspaceNavigationSidebar activeKey={route} collapsed={collapsed} showAiOperations={access.showAiOperations}
+  return <div className={`browser-chat-shell${isChat ? '' : ' automation-page-shell'}`} data-workspace-pending={pending ? route : undefined}>
+    <section className={`browser-chat-layout ${isChat ? 'browser-chat-conversation-layout' : 'automation-layout'}${collapsed ? ' sidebar-collapsed' : ''}`}>
+      <WorkspaceNavigationSidebar activeKey={route} className={isChat ? undefined : 'automation-sidebar'} collapsed={collapsed} showAiOperations={access.showAiOperations}
         onToggleCollapse={toggle}
-        onThemeChange={setMode} themeMode={mode} translate={t}>{null}</WorkspaceNavigationSidebar>
-      <main aria-busy={!error} className={`browser-chat-main ${styles.main}`}>
-        <header className={styles.header}><h1 ref={heading} tabIndex={-1}>{t(titles[route])}</h1></header>
-        <div className={`${styles.content}${isChat ? ` ${styles.chat}` : ''}`}>
-          {error ? <div role="alert"><p>{t(error)}</p><Button onPress={onRetry} size="sm">{t('重试')}</Button></div>
-            : isChat ? <BrowserChatLoadingSkeleton label={label} />
-              : <WorkspacePageSkeleton label={label} variant={variant} showHeader={false} />}
-        </div>
+        onThemeChange={setMode} themeMode={mode} translate={t}>
+        {isChat ? <BrowserChatLoadingArchive /> : <AutomationHistoryPane loading />}
+      </WorkspaceNavigationSidebar>
+      <main aria-busy={!error} aria-label={t(titles[route])} className={`browser-chat-main ${styles.main}${isChat ? '' : ' automation-main'}`} ref={main} tabIndex={focusHeading ? -1 : undefined}>
+        {error ? <div className={styles.error} role="alert"><p>{t(error)}</p><Button onPress={onRetry} size="sm">{t('重试')}</Button></div>
+          : isChat ? <div className="browser-chat-conversation-surface"><BrowserChatWorkspaceSkeleton sessionLoading={!pending && Boolean(searchParams.get('sessionId')?.trim())} /></div>
+            : <div className="automation-content"><AutomationPageHeader loading /><div className="automation-feedback" /><AutomationContentSkeleton taskSelected={!pending && Boolean(searchParams.get('caseId')?.trim())} /></div>}
       </main>
     </section>
   </div>;

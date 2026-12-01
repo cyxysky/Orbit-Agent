@@ -19,15 +19,6 @@ export type CustomSelectOption = {
 
 const menuMaxHeight = 360;
 
-type CustomSelectSubmenu = {
-  label: string;
-  description?: string;
-  disabled?: boolean;
-  value: string;
-  options: CustomSelectOption[];
-  onChange: (value: string) => void;
-};
-
 export function CustomSelect({
   ariaLabel,
   className,
@@ -37,7 +28,7 @@ export function CustomSelect({
   options,
   searchable = false,
   searchPlaceholder,
-  submenu,
+  menuFooter,
   title,
   tooltip,
   tooltipTitle,
@@ -52,7 +43,7 @@ export function CustomSelect({
   options: CustomSelectOption[];
   searchable?: boolean;
   searchPlaceholder?: string;
-  submenu?: CustomSelectSubmenu;
+  menuFooter?: ReactNode;
   title?: string;
   tooltip?: ReactNode;
   tooltipTitle?: ReactNode;
@@ -65,7 +56,6 @@ export function CustomSelect({
   const [menuVisible, setMenuVisible] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
-  const submenuId = useId();
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
@@ -84,6 +74,7 @@ export function CustomSelect({
     }), [normalizedQuery, options]);
   const enabledOptions = useMemo(() => filteredOptions.filter(({ option }) => !option.disabled), [filteredOptions]);
   const selectedOption = options.find((option) => option.value === value) || options[0];
+  const popupLabel = ariaLabel || (menuFooter ? selectedOption?.label : undefined);
   const selectedIndex = Math.max(0, options.findIndex((option) => option.value === value));
 
   useEffect(() => () => window.clearTimeout(closeTimerRef.current), []);
@@ -197,7 +188,7 @@ export function CustomSelect({
             aria-controls={menuId}
             aria-label={ariaLabel}
             aria-expanded={open}
-            aria-haspopup={submenu ? 'dialog' : 'listbox'}
+            aria-haspopup={menuFooter ? 'dialog' : 'listbox'}
             className="custom-select-button"
             disabled={disabled}
             id={id}
@@ -218,17 +209,17 @@ export function CustomSelect({
         active={open}
         align={className?.includes('browser-chat-provider-select') ? 'end' : 'start'}
         anchorRef={buttonRef}
-        className={`custom-select-menu${className?.includes('browser-chat-provider-select') ? ' browser-chat-provider-select-menu' : ''}${submenu ? ' has-submenu' : ''} ${open ? 'open' : 'closing'}`}
+        className={`custom-select-menu${className?.includes('browser-chat-provider-select') ? ' browser-chat-provider-select-menu' : ''}${menuFooter ? ' has-footer' : ''} ${open ? 'open' : 'closing'}`}
         id={menuId}
         layerRef={menuRef}
         matchAnchorWidth={!className?.includes('browser-chat-provider-select')}
-        maxHeight={submenu ? 440 : menuMaxHeight}
+        maxHeight={menuFooter ? 440 : menuMaxHeight}
         onDismiss={closeMenu}
         preferredWidth={className?.includes('browser-chat-provider-select') ? 336 : undefined}
         present={menuVisible}
-        role={submenu ? 'dialog' : 'listbox'}
-        ariaLabel={submenu ? ariaLabel || t('当前模型') : ariaLabel}
-        ariaMultiselectable={!submenu && options.some((option) => option.selected !== undefined) || undefined}
+        role={menuFooter ? 'dialog' : 'listbox'}
+        ariaLabel={popupLabel}
+        ariaMultiselectable={!menuFooter && options.some(option => option.selected !== undefined) || undefined}
       >
           {searchEnabled ? (
             <div className="custom-select-search">
@@ -246,9 +237,9 @@ export function CustomSelect({
               />
             </div>
           ) : null}
-          <div className="custom-select-options" role={submenu ? 'listbox' : undefined}
-            aria-label={submenu ? ariaLabel || t('当前模型') : undefined}
-            aria-multiselectable={submenu && options.some(option => option.selected !== undefined) || undefined}>
+          <div className="custom-select-options" role={menuFooter ? 'listbox' : undefined}
+            aria-label={menuFooter ? popupLabel : undefined}
+            aria-multiselectable={Boolean(menuFooter) && options.some(option => option.selected !== undefined) || undefined}>
             {filteredOptions.map(({ option, index }, filteredIndex) => {
               const previous = filteredOptions[filteredIndex - 1]?.option;
               const showGroup = Boolean(option.group && option.group !== previous?.group);
@@ -278,23 +269,7 @@ export function CustomSelect({
             })}
             {!filteredOptions.length ? <p className="custom-select-empty">{t('未找到匹配选项')}</p> : null}
           </div>
-          {submenu ? (
-            <div className="custom-select-submenu">
-              <span className="custom-select-submenu-label" id={submenuId}>{submenu.label}</span>
-              <div className="custom-select-submenu-body">
-                <div className="custom-select-submenu-options" role="group" aria-labelledby={submenuId}>
-                  {submenu.options.map(option => (
-                    <button key={option.value} className="custom-select-submenu-option" type="button"
-                      aria-pressed={option.value === submenu.value} disabled={submenu.disabled || option.disabled}
-                      onClick={() => submenu.onChange(option.value)}>
-                      <span>{option.label}</span>
-                    </button>
-                  ))}
-                </div>
-                {submenu.description ? <p className="custom-select-submenu-description">{submenu.description}</p> : null}
-              </div>
-            </div>
-          ) : null}
+          {menuFooter ? <div className="custom-select-menu-footer">{menuFooter}</div> : null}
       </FloatingLayer>
     </div>
   );

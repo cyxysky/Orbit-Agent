@@ -12,4 +12,4 @@ export const reasoningEffortOptions = [
   { value: 'high', label: '思考 · 高' },
   { value: 'xhigh', label: '思考 · 极高' },
   { value: 'max', label: '思考 · 最高' },
-];
+] as const;

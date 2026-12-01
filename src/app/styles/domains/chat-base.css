@@ -1358,16 +1358,6 @@
   height: 1px;
 }
 
-.browser-chat-session-loading-overlay {
-  align-items: center;
-  background: var(--body-gradient), var(--background);
-  display: flex;
-  inset: 0;
-  justify-content: center;
-  position: absolute;
-  z-index: 30;
-}
-
 .browser-chat-message.is-running {
   content-visibility: visible;
   overflow: visible;
@@ -3209,28 +3199,6 @@ html .browser-chat-tool-confirmation button.browser-chat-tool-confirm:hover:not(
   display: contents;
 }
 
-.browser-chat-inline-editor {
-  color: var(--foreground);
-  cursor: text;
-  display: block;
-  font-size: 14px;
-  line-height: 1.55;
-  max-height: 184px;
-  min-height: 72px;
-  min-width: 0;
-  outline: none;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.browser-chat-inline-editor:empty::after,
-.browser-chat-inline-editor[data-empty="true"]::after {
-  color: #8e8ea0;
-  content: attr(data-placeholder);
-  pointer-events: none;
-}
-
 .browser-chat-inline-skill,
 .browser-chat-inline-reference {
   align-items: center;
@@ -3269,12 +3237,6 @@ html .browser-chat-tool-confirmation button.browser-chat-tool-confirm:hover:not(
   stroke-linejoin: round;
   stroke-width: 2;
   width: 13px;
-}
-
-
-
-.browser-chat-compose .browser-chat-skill-menu {
-  width: 100%;
 }
 
 .browser-chat-skill-menu button {
@@ -3328,78 +3290,6 @@ html .browser-chat-tool-confirmation button.browser-chat-tool-confirm:hover:not(
   display: none;
 }
 
-.browser-chat-attach,
-.browser-chat-send,
-.browser-chat-stop {
-  border: none;
-  align-items: center;
-  border-radius: var(--control-radius);
-  cursor: pointer;
-  display: inline-flex;
-  height: var(--control-height);
-  justify-content: center;
-  padding: 0;
-  transition:
-    background 0.16s ease,
-    border-color 0.16s ease,
-    color 0.16s ease,
-    opacity 0.16s ease;
-  width: var(--control-height);
-  color: black;
-}
-
-.browser-chat-attach {
-  background: var(--button-neutral-bg);
-  color: var(--muted-strong);
-}
-
-.browser-chat-attach:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
-.browser-chat-compose textarea {
-  background: transparent;
-  border: 0;
-  color: var(--foreground);
-  line-height: 1.55;
-  max-height: 180px;
-  min-height: 72px;
-  outline: none;
-  resize: none;
-  width: 100%;
-}
-
-.browser-chat-compose textarea::placeholder {
-  color: #8e8ea0;
-}
-
-.browser-chat-compose-actions {
-  align-items: center;
-  display: flex;
-  justify-content: space-between;
-  min-width: 0;
-  padding-top: 10px;
-}
-
-.browser-chat-compose-tools,
-.browser-chat-compose-submit {
-  align-items: center;
-  display: inline-flex;
-  gap: 8px;
-  min-width: 0;
-}
-
-.browser-chat-compose-tools {
-  flex: 1 1 auto;
-  overflow: visible;
-}
-
-.browser-chat-compose-submit {
-  flex: 0 0 auto;
-  justify-content: flex-end;
-}
-
 .browser-chat-provider-select {
   flex: 0 1 auto;
   min-width: 0;
@@ -3433,23 +3323,6 @@ html .browser-chat-tool-confirmation button.browser-chat-tool-confirm:hover:not(
   min-width: min(336px, calc(100vw - 24px));
 }
 
-.browser-chat-stop {
-  background: var(--button-danger-bg);
-  border-color: var(--button-danger-bg);
-  color: #ffffff;
-}
-
-.browser-chat-stop:not(:disabled):hover {
-  background: var(--button-danger-bg);
-  border-color: var(--button-danger-bg);
-}
-
-.browser-chat-send:disabled,
-.browser-chat-stop:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
 
 
 
@@ -3470,22 +3343,6 @@ html .browser-chat-tool-confirmation button.browser-chat-tool-confirm:hover:not(
   border-color: transparent;
 }
 
-:root[data-theme="dark"] .browser-chat-compose {
-  background: color-mix(in srgb, var(--panel) 86%, #000000);
-  border-color: var(--border-strong);
-  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.24);
-  color: var(--foreground);
-  border-radius: 24px;
-}
-
-:root[data-theme="dark"] .browser-chat-compose textarea {
-  background: transparent;
-}
-
-:root[data-theme="dark"] .browser-chat-compose-actions {
-  border-top-color: color-mix(in srgb, var(--border) 72%, transparent);
-}
-
 :root[data-theme="dark"] .browser-chat-inline-skill,
 :root[data-theme="dark"] .browser-chat-inline-reference {
   color: var(--foreground);
@@ -3499,20 +3356,6 @@ html .browser-chat-tool-confirmation button.browser-chat-tool-confirm:hover:not(
 
 :root[data-theme="dark"] .browser-chat-skill-menu button:hover {
   background: var(--panel-warm);
-}
-
-:root[data-theme="dark"] .browser-chat-send {
-  color: #ffffff;
-}
-
-:root[data-theme="dark"] .browser-chat-send:disabled {
-  background: color-mix(in srgb, var(--panel-warm) 88%, #000000);
-  color: var(--muted);
-  opacity: 1;
-}
-
-:root[data-theme="dark"] .browser-chat-stop:disabled {
-  opacity: 0.52;
 }
 
 :root[data-theme="dark"] .browser-chat-provider-select .custom-select-button {
@@ -3703,44 +3546,6 @@ html .browser-chat-tool-confirmation button.browser-chat-tool-confirm:hover:not(
   background: rgba(255, 255, 255, 0.18);
 }
 
-:root[data-theme="dark"] .browser-chat-attach {
-  background: var(--button-neutral-bg);
-  color: var(--muted-strong);
-}
-
-:root[data-theme="dark"] .browser-chat-stop {
-  background: var(--button-danger-bg);
-  border-color: var(--button-danger-bg);
-  color: #ffffff;
-}
-
-.browser-chat-compose {
-  align-items: stretch;
-  background: #ffffff;
-  border: 1px solid var(--border);
-  border-radius: 24px;
-  box-shadow: 0 16px 42px rgba(13, 13, 13, 0.1);
-  display: grid;
-  gap: 10px;
-  grid-auto-rows: auto;
-  min-height: 94px;
-  padding: 14px;
-  position: relative;
-  border-color: color-mix(in srgb, var(--border) 88%, transparent);
-  transition:
-    border-color var(--motion-normal) ease,
-    box-shadow var(--motion-normal) ease,
-    transform var(--motion-normal) var(--ease-standard);
-}
-
-.browser-chat-compose:focus-within {
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--border));
-  box-shadow:
-    0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent),
-    0 18px 46px color-mix(in srgb, #000000 9%, transparent);
-  transform: translateY(-1px);
-}
-
 @media (max-width: 980px) {
 
   .browser-chat-embedded-workspace {
@@ -3790,75 +3595,6 @@ html .browser-chat-tool-confirmation button.browser-chat-tool-confirm:hover:not(
     min-height: 360px;
     padding: 18px 16px;
   }
-
-  .browser-chat-compose {
-    grid-template-rows: minmax(68px, auto) auto;
-  }
-
-  .browser-chat-compose textarea {
-    min-height: 68px;
-  }
-
-  .browser-chat-compose-actions {
-    align-items: flex-end;
-    flex-wrap: wrap;
-  }
-
-  .browser-chat-compose-tools {
-    flex-wrap: wrap;
-  }
-}
-.browser-chat-composer-shell:has(.browser-chat-compose--reference) {
-  gap: 10px;
-  max-width: 920px;
-  width: min(100%, 920px);
-}
-
-body.is-dragging-embedded-tab .browser-chat-compose.browser-chat-compose--reference {
-  border-color: color-mix(in srgb, var(--accent) 56%, var(--border));
-  box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent),
-    0 14px 34px rgba(15, 23, 42, 0.09);
-}
-
-body.is-dragging-embedded-tab .browser-chat-compose.browser-chat-compose--reference::after {
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel));
-  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
-  border-radius: 999px;
-  color: var(--accent-strong);
-  content: "拖放到此处以引用标签页";
-  font-size: 12px;
-  font-weight: 700;
-  left: 50%;
-  line-height: 28px;
-  padding: 0 12px;
-  pointer-events: none;
-  position: absolute;
-  top: 22px;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  z-index: 4;
-}
-
-body.is-dragging-embedded-tab .browser-chat-compose--reference .browser-chat-inline-editor {
-  opacity: 0.36;
-}
-
-.browser-chat-compose--reference .browser-chat-compose-tools {
-  flex: 0 0 auto;
-  flex-wrap: nowrap;
-}
-
-.browser-chat-compose--reference .browser-chat-compose-submit {
-  display: grid;
-  gap: 8px;
-  grid-template-columns: minmax(0, 1fr) 42px;
-  justify-self: stretch;
-  min-width: 0;
-}
-
-.browser-chat-compose--reference .browser-chat-compose-submit:has(.browser-chat-stop) {
-  grid-template-columns: minmax(0, 1fr) 42px 42px;
 }
 
 .browser-chat-mode-selector {
@@ -3867,98 +3603,8 @@ body.is-dragging-embedded-tab .browser-chat-compose--reference .browser-chat-inl
   flex: 0 0 auto;
 }
 
-.browser-chat-mode-selector-trigger:disabled {
-  cursor: not-allowed;
-  opacity: .5;
-}
-
-.browser-chat-mode-selector-trigger > svg {
-  margin-left: 1px;
-  color: #8a8d93;
-  transition: transform var(--motion-fast) var(--ease-standard);
-}
-
-.browser-chat-mode-selector-trigger > svg.is-open { transform: rotate(180deg); }
-
-
-
-
-
-
-
-
-
-
-
-:root[data-theme="dark"] .browser-chat-mode-selector-trigger {
-  background: transparent;
-  color: var(--muted-strong);
-}
-
-:root[data-theme="dark"] .browser-chat-mode-selector-trigger:hover:not(:disabled),
-:root[data-theme="dark"] .browser-chat-mode-selector-trigger[aria-expanded="true"] {
-  background: transparent;
-  color: #d7e8ff;
-}
-
-.browser-chat-compose--reference .browser-chat-provider-select {
-  max-width: 100%;
-  min-width: 0;
-  width: 100%;
-}
-
-:root[data-theme="dark"] .browser-chat-compose--reference .browser-chat-inline-editor:empty::after,
-:root[data-theme="dark"] .browser-chat-compose--reference .browser-chat-inline-editor[data-empty="true"]::after {
-  color: #444748;
-}
-
-:root[data-theme="dark"] .browser-chat-compose--reference .browser-chat-provider-select .custom-select-button {
-  color: #d7d9da;
-}
-
 :root[data-theme="dark"] .browser-chat-inline-reference {
   color: #e1e3e4;
-}
-
-
-
-@media (max-width: 760px) {
-  .browser-chat-composer-shell:has(.browser-chat-compose--reference) {
-    width: 100%;
-  }
-
-  .browser-chat-compose.browser-chat-compose--reference {
-    border-radius: 22px;
-    grid-template-rows: minmax(76px, auto) auto;
-  }
-
-  .browser-chat-compose--reference .browser-chat-compose-actions {
-    align-items: center;
-    gap: 8px;
-    grid-template-columns: auto minmax(0, 1fr);
-    min-height: 58px;
-    padding: 7px 9px 10px;
-  }
-
-  .browser-chat-compose--reference .browser-chat-compose-tools,
-  .browser-chat-compose--reference .browser-chat-compose-submit {
-    gap: 5px;
-  }
-
-  .browser-chat-compose--reference .browser-chat-model-control {
-    max-width: none;
-  }
-}
-
-@media (max-width: 540px) {
-  .browser-chat-compose--reference .browser-chat-compose-actions {
-    align-items: stretch;
-    grid-template-columns: 1fr;
-  }
-
-  .browser-chat-compose--reference .browser-chat-compose-submit {
-    width: 100%;
-  }
 }
 
 .browser-chat-section-create {

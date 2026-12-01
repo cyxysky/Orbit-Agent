@@ -6,7 +6,7 @@ import { DataTable } from '@/components/ui/data-table';
 import { DataTableStatus, DataTableText } from '@/components/ui/data-table-cells';
 import { Button } from '@heroui/react/button';
 import { EmptyState } from '@heroui/react/empty-state';
-import { WorkspacePageSkeleton } from '@/components/WorkspacePageSkeleton';
+import { SkeletonBlock } from '@/components/WorkspaceSkeleton';
 import { readApiJson } from '@/lib/api-client';
 import { withWebPilotBasePath } from '@/lib/webpilot-base-path';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -60,26 +60,42 @@ export function BackendRuntimePanel() {
     }
   };
 
-  if (!data && loading) return <WorkspacePageSkeleton label={t('正在读取后端状态…')} />;
+  const initialLoading = loading && !data;
+  const label = t('正在读取后端状态…');
+  const metrics = [
+    { icon: Activity, label: t('活跃对话'), value: data?.activeConversations, detail: t('当前正在执行或排队') },
+    { icon: CircleStop, label: t('测试浏览器'), value: data?.browserCount, detail: t('主会话与子 Agent 浏览器') },
+    { icon: Activity, label: t('Node 进程 RSS 合计'), value: data && memorySize(data.memory.nodeRssBytes), detail: t('API 与执行进程，每 5 秒采样') },
+    { icon: Activity, label: t('系统可用内存'), value: data && memorySize(data.memory.host.freeBytes), detail: data && `${t('系统总内存')} ${memorySize(data.memory.host.totalBytes)}` },
+  ];
 
   return (
     <div className="ai-runtime-status" aria-busy={loading}>
       <div className="ai-runtime-toolbar">
         <div><strong>{t("当前后端状态")}</strong><span>{t("每 10 秒自动刷新，仅管理员 1 可见")}</span></div>
-        <button onClick={() => void load()} type="button"><RefreshCw className={loading ? 'spin' : undefined} size={15} />{t("刷新")}</button>
+        <button disabled={loading} onClick={() => void load()} type="button"><RefreshCw className={loading ? 'spin' : undefined} size={15} />{t("刷新")}</button>
       </div>
       {error ? <p className="ai-runtime-error" role="alert">{t(error)}</p> : null}
       <section className="ai-runtime-metrics">
-        <article><Activity size={18} /><span>{t("活跃对话")}</span><strong>{data?.activeConversations || 0}</strong><small>{t("当前正在执行或排队")}</small></article>
-        <article><CircleStop size={18} /><span>{t("测试浏览器")}</span><strong>{data?.browserCount || 0}</strong><small>{t("主会话与子 Agent 浏览器")}</small></article>
-        <article><Activity size={18} /><span>{t('Node 进程 RSS 合计')}</span><strong>{data ? memorySize(data.memory.nodeRssBytes) : '—'}</strong><small>{t('API 与执行进程，每 5 秒采样')}</small></article>
-        <article><Activity size={18} /><span>{t('系统可用内存')}</span><strong>{data ? memorySize(data.memory.host.freeBytes) : '—'}</strong><small>{data ? `${t('系统总内存')} ${memorySize(data.memory.host.totalBytes)}` : '—'}</small></article>
+        {metrics.map(({ icon: Icon, label: title, value, detail }) => (
+          <article key={title}>
+            <Icon aria-hidden="true" size={18} />
+            <span>{title}</span>
+            <strong>{initialLoading ? <SkeletonBlock height="1.2em" width="3em" /> : value ?? '—'}</strong>
+            <small>{detail ?? (initialLoading ? <SkeletonBlock height="1.5em" width="9em" /> : '—')}</small>
+          </article>
+        ))}
       </section>
       <section className="ai-operations-panel">
         <header className="ai-operations-panel-header"><div><h2>{t('进程内存')}</h2><p>{t('RSS 为常驻内存，JS 堆、外部内存分别展示。')}</p></div></header>
         <DataTable<BackendRuntimeStatus['memory']['processes'][number]> pagination filterable compact data={data?.memory.processes || []}
-          emptyText={t('正在读取后端状态…')} getRowId={item => String(item.pid)} minWidth={700} columns={[
-            { id: 'role', header: t('进程'), accessor: item => item.role, cell: item => <DataTableText primary={t(item.role === 'api' ? 'API 进程' : '执行进程')} secondary={`PID ${item.pid}`} /> },
+          emptyText={error ? t('加载后端状态失败') : label}
+          getRowId={item => String(item.pid)} loading={initialLoading ? { label, rows: 2 } : undefined} minWidth={700} columns={[
+            {
+              id: 'role', header: t('进程'), accessor: item => item.role,
+              cell: item => <DataTableText primary={t(item.role === 'api' ? 'API 进程' : '执行进程')} secondary={`PID ${item.pid}`} />,
+              loadingCell: <DataTableText primary={<SkeletonBlock height="1lh" width="5em" />} secondary={<SkeletonBlock height="1lh" width="4em" />} />,
+            },
             { id: 'rss', header: 'RSS', accessor: item => item.rss, cell: item => memorySize(item.rss) },
             { id: 'heapUsed', header: t('JS 堆已用'), accessor: item => item.heapUsed, cell: item => memorySize(item.heapUsed) },
             { id: 'heapTotal', header: t('JS 堆已分配'), accessor: item => item.heapTotal, cell: item => memorySize(item.heapTotal) },
@@ -88,7 +104,7 @@ export function BackendRuntimePanel() {
           ]} />
       </section>
       <section className="ai-operations-panel ai-runtime-browser-panel">
-        <header className="ai-operations-panel-header"><div><h2>{t("当前测试浏览器")}</h2><p>{t("展示所属用户、会话、页面与实时状态")}</p></div><span>{data?.browsers.length || 0}</span></header>
+        <header className="ai-operations-panel-header"><div><h2>{t("当前测试浏览器")}</h2><p>{t("展示所属用户、会话、页面与实时状态")}</p></div><span>{initialLoading ? <SkeletonBlock width="1em" /> : data?.browsers.length ?? '—'}</span></header>
         {data?.browsers.length ? (
           <DataTable<BackendRuntimeStatus['browsers'][number]>
             pagination filterable compact
@@ -102,7 +118,7 @@ export function BackendRuntimePanel() {
             ]}
             data={data.browsers} emptyText={t('当前没有测试浏览器')} getRowId={item => item.id} minWidth={700}
           />
-        ) : <EmptyState className="ai-operations-empty">{t("当前没有测试浏览器")}</EmptyState>}
+        ) : <EmptyState className="ai-operations-empty">{initialLoading ? <SkeletonBlock height="1em" width="10em" /> : t("当前没有测试浏览器")}</EmptyState>}
       </section>
     </div>
   );

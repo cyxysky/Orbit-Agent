@@ -31,7 +31,7 @@ export function AdministratorSessionGuard() {
   }, [administratorAuthenticated, administratorExpiresAt]);
   return null;
 }
-export function AdministratorLogoutButton() {
+export function AdministratorLogoutButton({ className }: { className: string }) {
   const { administratorAuthenticated } = useWorkspaceAccess();
   const { t } = useI18n();
   const [pending, setPending] = useState(false), [error, setError] = useState('');
@@ -43,7 +43,7 @@ export function AdministratorLogoutButton() {
       window.location.replace(withWebPilotBasePath('/login'));
     } catch (value) { setError(value instanceof Error ? value.message : t('退出登录失败，请重试。')); setPending(false); }
   }
-  return <><button type="button" className="ui-icon-button" disabled={pending} aria-label={t('退出登录')} title={error || t('退出登录')} onClick={() => void logout()}>
+  return <><button type="button" className={className} data-slot="button" disabled={pending} aria-label={t('退出登录')} title={error || t('退出登录')} onClick={() => void logout()}>
     {pending ? <Loader2 size={16} className="spin" /> : error ? <AlertCircle size={16} /> : <LogOut size={16} />}
   </button>{error ? <span className="sr-only" role="alert">{error}</span> : null}</>;
 }

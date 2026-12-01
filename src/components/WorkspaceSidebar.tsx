@@ -4,14 +4,14 @@ import { Gauge, MessageCircleMore, PanelLeft, Settings, Workflow } from 'lucide-
 import Link from 'next/link';
 import type { ReactNode } from 'react';
 import type { ThemeMode } from '@/theme/ThemeProvider';
-import { WebPilotHelpCenter } from '@/components/WebPilotHelpCenter';
 import { AnimatedThemeToggler } from '@/components/ui/animated-theme-toggler';
 import { AuroraText } from '@/components/ui/aurora-text';
 import { useWorkspaceBrand } from '@/brand/WorkspaceBrandProvider';
 import { OrbitIcon } from '@/components/OrbitIcon';
 import { AdministratorLogoutButton } from '@/components/AdministratorSession';
-import { useWorkspaceAccess } from '@/components/WorkspaceAccessProvider';
+import { useWorkspaceSettings } from '@/components/WorkspaceSettingsProvider';
 import { useWorkspaceNavigation, type WorkspacePath } from '@/components/workspace-navigation-context';
+import styles from './WorkspaceSidebar.module.css';
 
 type WorkspaceSidebarProps = {
   children: ReactNode;
@@ -20,21 +20,18 @@ type WorkspaceSidebarProps = {
   collapseLabel: string;
   onToggleCollapse: () => void;
   onThemeChange: (theme: ThemeMode) => void;
+  settingsLabel: string;
   themeMode: ThemeMode;
   themeToggleLabel: string;
   themeToggleTitle: string;
 };
 
-type WorkspaceModeKey = '/browser-chat' | '/automation' | '/admin/ai-operations' | '/settings';
-
 type WorkspaceModeTabsProps = {
-  activeKey: WorkspaceModeKey;
+  activeKey: WorkspacePath;
   aiOperationsLabel: string;
   ariaLabel: string;
   automationLabel: string;
-  collapsed: boolean;
   conversationLabel: string;
-  settingsLabel: string;
   showAiOperations?: boolean;
 };
 
@@ -42,7 +39,7 @@ type WorkspaceNavigationSidebarProps = Pick<
   WorkspaceSidebarProps,
   'children' | 'className' | 'collapsed' | 'onThemeChange' | 'onToggleCollapse' | 'themeMode'
 > & {
-  activeKey: WorkspaceModeKey;
+  activeKey: WorkspacePath;
   showAiOperations?: boolean;
   translate: (value: string) => string;
 };
@@ -53,10 +50,8 @@ export function WorkspaceModeTabs({
   ariaLabel,
   automationLabel,
   conversationLabel,
-  settingsLabel,
   showAiOperations = false,
 }: WorkspaceModeTabsProps) {
-  const { settingsMenuVisible } = useWorkspaceAccess();
   const { pendingPath, startNavigation } = useWorkspaceNavigation();
   const selectedKey = pendingPath || activeKey;
   const visibleConversationLabel = conversationLabel.replace(/(?:模式| Mode)$/u, '');
@@ -64,7 +59,6 @@ export function WorkspaceModeTabs({
     { path: '/browser-chat', label: visibleConversationLabel, ariaLabel: conversationLabel, icon: MessageCircleMore },
     { path: '/automation', label: automationLabel, ariaLabel: automationLabel, icon: Workflow },
     ...(showAiOperations ? [{ path: '/admin/ai-operations', label: aiOperationsLabel, ariaLabel: aiOperationsLabel, icon: Gauge }] : []),
-    ...(settingsMenuVisible ? [{ path: '/settings', label: settingsLabel, ariaLabel: settingsLabel, icon: Settings }] : []),
   ];
 
   return (
@@ -90,8 +84,10 @@ export function WorkspaceSidebar({
   themeMode,
   themeToggleLabel,
   themeToggleTitle,
+  settingsLabel,
 }: WorkspaceSidebarProps) {
   const { brandPrefix, brandText } = useWorkspaceBrand();
+  const { openSettings, settingsOpen } = useWorkspaceSettings();
   return (
     <aside className={className ? `browser-chat-sidebar ${className}` : 'browser-chat-sidebar'}>
       <div className="browser-chat-brand">
@@ -113,17 +109,33 @@ export function WorkspaceSidebar({
 
       {children}
 
-      <div className="browser-chat-sidebar-footer">
-        <WebPilotHelpCenter collapsed={collapsed} />
-        <AdministratorLogoutButton />
-        <AnimatedThemeToggler
-          aria-label={themeToggleLabel}
-          className="browser-chat-theme-toggle"
-          duration={600}
-          onThemeChange={onThemeChange}
-          theme={themeMode}
-          title={themeToggleTitle}
-        />
+      <div className={`browser-chat-sidebar-footer ${styles.footer}`}>
+        {openSettings ? (
+          <button
+            aria-expanded={settingsOpen}
+            aria-haspopup="dialog"
+            aria-label={settingsLabel}
+            className={styles.command}
+            data-slot="button"
+            onClick={() => openSettings()}
+            title={settingsLabel}
+            type="button"
+          >
+            <Settings aria-hidden="true" size={20} />
+          </button>
+        ) : null}
+        <div className={styles.secondary}>
+          <AdministratorLogoutButton className={styles.command} />
+          <AnimatedThemeToggler
+            aria-label={themeToggleLabel}
+            className={styles.command}
+            data-slot="button"
+            duration={600}
+            onThemeChange={onThemeChange}
+            theme={themeMode}
+            title={themeToggleTitle}
+          />
+        </div>
       </div>
     </aside>
   );
@@ -148,6 +160,7 @@ export function WorkspaceNavigationSidebar({
       collapseLabel={translate(collapsed ? '展开侧边栏' : '折叠侧边栏')}
       onToggleCollapse={onToggleCollapse}
       onThemeChange={onThemeChange}
+      settingsLabel={translate('设置')}
       themeMode={themeMode}
       themeToggleLabel={translate(lightTheme ? '切换到浅色模式' : '切换到深色模式')}
       themeToggleTitle={translate(lightTheme ? '浅色模式' : '深色模式')}
@@ -157,9 +170,7 @@ export function WorkspaceNavigationSidebar({
         aiOperationsLabel={translate('AI 运营')}
         ariaLabel={translate('工作模式')}
         automationLabel={translate('自动化')}
-        collapsed={collapsed}
         conversationLabel={translate('对话模式')}
-        settingsLabel={translate('设置')}
         showAiOperations={showAiOperations}
       />
       {children}

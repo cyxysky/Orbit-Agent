@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
@@ -23,8 +22,9 @@ import type { WebPilotOnboardingReadiness, WebPilotOnboardingState, WebPilotOnbo
 import { OrbitIcon } from '@/components/OrbitIcon';
 import { readApiJson } from '@/lib/api-client';
 import { withWebPilotBasePath } from '@/lib/webpilot-base-path';
-import { TextAnimate } from '@/components/ui/text-animate';
-import { useWorkspaceAccess } from '@/components/WorkspaceAccessProvider';
+import { BrowserChatEmptyStart } from '@/components/BrowserChatLoadingSkeleton';
+import { useWorkspaceSettings } from '@/components/WorkspaceSettingsProvider';
+import { WORKSPACE_SETTINGS_CHANGED_EVENT, type WorkspaceSettingsChange } from '@/lib/workspace-settings';
 
 type OnboardingPayload = {
   readiness: WebPilotOnboardingReadiness;
@@ -60,7 +60,7 @@ export function BrowserChatOnboarding({
   safetyMode: OnboardingSafetyMode;
 }) {
   const { t } = useI18n();
-  const { settingsMenuVisible } = useWorkspaceAccess();
+  const { openSettings } = useWorkspaceSettings();
   const router = useRouter();
   const searchParams = useSearchParams();
   const forceTutorial = searchParams.get('onboarding') === '1';
@@ -140,6 +140,11 @@ export function BrowserChatOnboarding({
 
   useEffect(() => {
     void load().catch(() => setPayload(undefined));
+    function onSettingsChanged(event: Event) {
+      if ((event as CustomEvent<WorkspaceSettingsChange>).detail === 'model') void load().catch(() => undefined);
+    }
+    window.addEventListener(WORKSPACE_SETTINGS_CHANGED_EVENT, onSettingsChanged);
+    return () => window.removeEventListener(WORKSPACE_SETTINGS_CHANGED_EVENT, onSettingsChanged);
   }, [load]);
 
   useEffect(() => {
@@ -340,7 +345,7 @@ export function BrowserChatOnboarding({
             ))}
           </div>
           <p className="browser-chat-onboarding-note">{t('模型和浏览器是执行网页任务的必要条件；图片输入影响视觉理解，Office 影响 Word、Excel、PPT 和 PDF 的创建、排版与预览。')}</p>
-          {settingsMenuVisible && !payload?.readiness.model.ready ? <Link className="ui-button secondary browser-chat-onboarding-action" href="/settings"><Settings size={16} />{t('配置模型')}</Link> : null}
+          {openSettings && !payload?.readiness.model.ready ? <button className="ui-button secondary browser-chat-onboarding-action" onClick={() => openSettings('model')} type="button"><Settings size={16} />{t('配置模型')}</button> : null}
         </>
       );
     }
@@ -362,26 +367,11 @@ export function BrowserChatOnboarding({
   }
 
   if (!payload) {
-    return <div className="browser-chat-empty-start is-loading"><Loader2 className="spin" size={20} /><span>{t('正在准备工作区')}</span></div>;
+    return <BrowserChatEmptyStart loading />;
   }
 
   if (!showTutorial) {
-    return (
-      <section className="browser-chat-empty-start" aria-label={t('开始新对话')}>
-        <div className="browser-chat-empty-heading">
-          <div className="browser-chat-empty-icon"><OrbitIcon size={64} /></div>
-          <TextAnimate animation="blurIn" as="span" by="character" duration={0.48} once>
-            Orbit
-          </TextAnimate>
-          <TextAnimate animation="blurInUp" as="h1" by="character" delay={0.1} duration={0.72} once>
-            {t('今天想让浏览器帮你做什么？')}
-          </TextAnimate>
-          <TextAnimate animation="fadeIn" as="p" by="character" delay={0.24} duration={0.52} once>
-            {t('描述目标，剩下的交给我。')}
-          </TextAnimate>
-        </div>
-      </section>
-    );
+    return <BrowserChatEmptyStart />;
   }
 
   return (

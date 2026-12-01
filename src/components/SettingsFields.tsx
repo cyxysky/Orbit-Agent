@@ -9,7 +9,7 @@ import { AppInput } from '@/components/ui/app-input';
 import { SecretInput } from '@/components/ui/secret-input';
 import type { SettingsSecretSource } from '@/lib/secret-input';
 import { CustomSelect } from '@/components/CustomSelect';
-import { SettingsDetailSection } from '@/components/SettingsDetailSection';
+import { SettingsDetailSection, SettingsFieldRow } from '@/components/SettingsDetailSection';
 import { useI18n } from '@/i18n/I18nProvider';
 import { useSettingsCatalog } from './useSettingsCatalog';
 import { ThemeColorControl } from './ThemeColorControl';
@@ -144,15 +144,18 @@ export function SettingsFields({ form, values, onChange, fieldOptions, disabled,
   const rows = form.fields.filter(field => !fieldOptions?.[field.key]?.hidden && (!field.visibleWhen || String(values[field.visibleWhen.field]) === field.visibleWhen.value)).map(original => {
       const field = { ...original, ...fieldOptions?.[original.key] };
       return (
-        <div className={`settings-row${field.control === 'textarea' || field.control === 'json' ? ' settings-prompt-row' : ''}`} data-setting-control={field.control} data-setting-key={field.key} key={field.key}>
-          <div className="settings-row-copy"><strong>{t(field.label)}</strong>{field.description ? <span>{t(field.description)}</span> : null}</div>
-          <div className="settings-row-control">
-            <SettingsFieldControl field={field} value={values[field.key]} onChange={value => onChange(field.key, value)}
-              disabled={disabled || field.disabled} secretPreview={field.secret ? secretPreview : undefined}
-              secretSource={field.secret ? secretSource : undefined} headers={headers}
-              listDecoration={listDecoration} listPrefix={listPrefix} listActions={listActions} />
-          </div>
-        </div>
+        <SettingsFieldRow
+          key={field.key}
+          settingKey={field.key}
+          control={field.control}
+          title={t(field.label)}
+          description={field.description ? t(field.description) : undefined}
+        >
+          <SettingsFieldControl field={field} value={values[field.key]} onChange={value => onChange(field.key, value)}
+            disabled={disabled || field.disabled} secretPreview={field.secret ? secretPreview : undefined}
+            secretSource={field.secret ? secretSource : undefined} headers={headers}
+            listDecoration={listDecoration} listPrefix={listPrefix} listActions={listActions} />
+        </SettingsFieldRow>
       );
     });
   return bare ? <>{rows}</> : <SettingsDetailSection heading={form.title ? t(form.title) : undefined} description={form.description ? t(form.description) : undefined}>{rows}</SettingsDetailSection>;

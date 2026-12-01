@@ -19,24 +19,19 @@ import {
   Play,
   Plus,
   RefreshCw,
-  SlidersHorizontal,
   StopCircle,
   Trash2,
-  Workflow,
   X,
   XCircle,
 } from 'lucide-react';
 import { CustomSelect } from '@/components/CustomSelect';
 import { ConfirmDeleteModal } from '@/components/ConfirmDeleteModal';
-import { WorkspaceContentSkeleton } from '@/components/WorkspaceContentSkeleton';
+import { AutomationContentSkeleton, AutomationEmptyState, AutomationHistoryPane, AutomationPageHeader } from '@/components/AutomationLayout';
 import { WorkspaceNavigationSidebar } from '@/components/WorkspaceSidebar';
 import {
-  WorkspaceSidebarArchiveFilter,
-  WorkspaceSidebarArchiveHeader,
   WorkspaceHistoryList,
   WorkspaceSidebarArchiveRow,
 } from '@/components/WorkspaceSidebarArchive';
-import { WorkspaceOverflowMenu } from '@/components/WorkspaceOverflowMenu';
 import { useI18n } from '@/i18n/I18nProvider';
 import type { Language } from '@/i18n/language';
 import { readApiJson } from '@/lib/api-client';
@@ -1122,58 +1117,9 @@ export function AutomationWorkspace({
         themeMode={themeMode}
         translate={t}
       >
-        <section className="browser-chat-sidebar-section browser-chat-recent-section workspace-sidebar-archive browser-chat-conversation-history">
-          <div className="browser-chat-recent-panel">
-            <WorkspaceSidebarArchiveHeader
-              actions={(
-                <>
-                <button
-                  aria-label={t('新建任务')}
-                  className="ui-icon-button browser-chat-section-create"
-                  disabled={loading}
-                  onClick={openCaseDialog}
-                  title={t('新建任务')}
-                  type="button"
-                >
-                  <Plus size={18} />
-                </button>
-                <WorkspaceOverflowMenu
-                  className="browser-chat-recent-actions"
-                  icon={<SlidersHorizontal size={16} />}
-                  label={t('更多操作')}
-                  title={t('更多操作')}
-                >
-                  <button
-                    disabled={loading}
-                    onClick={(event) => {
-                      event.currentTarget.closest('details')?.removeAttribute('open');
-                      void loadAll(true);
-                    }}
-                    type="button"
-                  >
-                    <RefreshCw size={14} />
-                    <span>{t('刷新')}</span>
-                  </button>
-                </WorkspaceOverflowMenu>
-                </>
-              )}
-            >
-              <WorkspaceSidebarArchiveFilter
-                ariaLabel={t('筛选任务历史')}
-                clearLabel={t('清空任务筛选')}
-                clearTitle={t('清空筛选')}
-                disabled={loading}
-                onChange={setCaseFilter}
-                placeholder={t('筛选任务')}
-                value={caseFilter}
-              />
-            </WorkspaceSidebarArchiveHeader>
-            <div className={loading ? 'browser-chat-history-stage is-loading' : 'browser-chat-history-stage'} aria-busy={loading}>
-            {loading ? (
-              <div className="browser-chat-history-skeleton" role="status" aria-live="polite" aria-label={t('正在加载任务')}>
-                {[0, 1, 2, 3, 4, 5].map((row) => <span aria-hidden="true" key={row} />)}
-              </div>
-            ) : filteredCases.length ? (
+        <AutomationHistoryPane filter={caseFilter} loading={loading}
+          onCreate={openCaseDialog} onFilterChange={setCaseFilter} onRefresh={() => void loadAll(true)}>
+          {filteredCases.length ? (
               <WorkspaceHistoryList
                 className="browser-chat-recent-list workspace-sidebar-archive-list"
                 compactGroupHeaders
@@ -1251,30 +1197,12 @@ export function AutomationWorkspace({
             ) : (
               <p className="browser-chat-history-filter-empty">{t('暂无任务')}</p>
             )}
-          </div>
-          </div>
-        </section>
-
+        </AutomationHistoryPane>
       </WorkspaceNavigationSidebar>
 
       <main className="browser-chat-main automation-main">
         <div className="automation-content" aria-busy={loading}>
-          <header className="automation-page-header">
-            <div>
-              <h1>{t('自动化')}</h1>
-              <p>{t('设定任务，交给 AI 按时执行并交付结果。')}</p>
-            </div>
-            <div className="automation-header-actions">
-              <button className="automation-icon-action automation-secondary-action" onClick={openCaseDialog} type="button">
-                <Plus size={16} />
-                <span>{t('新建任务')}</span>
-              </button>
-              <button className="automation-icon-action" disabled={loading} onClick={() => void loadAll()} type="button">
-                <RefreshCw className={loading ? 'spin' : undefined} size={16} />
-                <span>{t('刷新')}</span>
-              </button>
-            </div>
-          </header>
+          <AutomationPageHeader loading={loading} onCreate={openCaseDialog} onRefresh={() => void loadAll()} />
 
           {cases.length ? (
             <div className="automation-mobile-case-picker">
@@ -1295,7 +1223,7 @@ export function AutomationWorkspace({
           </div>
 
           {loading && !cases.length ? (
-            <WorkspaceContentSkeleton label={t('正在加载自动化任务')} />
+            <AutomationContentSkeleton taskSelected={Boolean(initialCaseId)} />
           ) : cases.length ? (
             <section className="automation-case-section" aria-label={t('自动化任务')}>
               <div className="automation-case-workbench">
@@ -1437,15 +1365,7 @@ export function AutomationWorkspace({
               </div>
             </section>
           ) : (
-            <section className="automation-empty-state">
-              <Workflow size={24} />
-              <h2>{t('还没有自动化任务')}</h2>
-              <p>{t('从对话生成任务，或设定目标、操作指引和完成条件。')}</p>
-              <button className="automation-icon-action automation-primary-action" onClick={openCaseDialog} type="button">
-                <Plus size={16} />
-                <span>{t('新建任务')}</span>
-              </button>
-            </section>
+            <AutomationEmptyState onCreate={openCaseDialog} />
           )}
         </div>
       </main>

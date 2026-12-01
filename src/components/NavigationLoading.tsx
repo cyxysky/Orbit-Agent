@@ -31,8 +31,7 @@ function isWorkspaceViewPathname(pathname: string) {
   pathname = withoutWebPilotBasePath(pathname);
   return pathname === '/automation'
     || pathname === '/browser-chat'
-    || pathname === '/admin/ai-operations'
-    || pathname === '/settings';
+    || pathname === '/admin/ai-operations';
 }
 
 type NavigationLoadingScope = 'viewport' | 'workspace';
@@ -110,7 +109,7 @@ function LoadingOverlay({ label, scope, targetPathname }: { label: string; scope
       aria-label={contentBounds ? undefined : translatedLabel}
       style={contentBounds}
     >
-      {contentBounds ? (targetPathname === '/browser-chat' ? <BrowserChatLoadingSkeleton label={translatedLabel} /> : <WorkspacePageSkeleton label={translatedLabel} variant={targetPathname === '/admin/ai-operations' ? 'overview' : targetPathname === '/settings' ? 'settings' : 'list'} />) : <div className="navigation-loading-content">
+      {contentBounds ? (targetPathname === '/browser-chat' ? <BrowserChatLoadingSkeleton label={translatedLabel} /> : <WorkspacePageSkeleton label={translatedLabel} variant={targetPathname === '/admin/ai-operations' ? 'overview' : 'list'} />) : <div className="navigation-loading-content">
         <LiquidGlassLoader />
         <p>{translatedLabel}</p>
       </div>}

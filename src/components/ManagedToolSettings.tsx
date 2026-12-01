@@ -31,9 +31,10 @@ type Props = {
   saving?: boolean;
   openTool?: string;
   onConfigurationClosed?: () => void;
+  section: 'tools' | 'connectors';
 };
 
-export function ManagedToolSettings({ items, onChange, onSave, renderConfiguration, saving = false, openTool, onConfigurationClosed }: Props) {
+export function ManagedToolSettings({ items, onChange, onSave, renderConfiguration, saving = false, openTool, onConfigurationClosed, section }: Props) {
   const { t } = useI18n();
   const headers = useMemo<Record<string, string>>(() => ({}), []);
   const endpoint = withWebPilotBasePath('/api/settings/tools');
@@ -158,17 +159,20 @@ export function ManagedToolSettings({ items, onChange, onSave, renderConfigurati
     catch (value) { setFormError(value instanceof Error ? value.message : String(value)); }
   }
   return <div className={styles.workspace}>
-    {error ? <p role="alert" className={styles.error}>{error}</p> : null}
-    {loading ? <WorkspaceContentSkeleton label={t('正在读取工具组件')} /> : <>
-      <ToolCapabilitySettings items={items} components={tools} busy={busy} onChange={(key, enabled) => void toggle(key, enabled)} onConfigure={configure} />
+    <div hidden={section !== 'tools'}>
+      {error ? <p role="alert" className={styles.error}>{error}</p> : null}
+      {loading ? <WorkspaceContentSkeleton label={t('正在读取工具组件')} /> :
+        <ToolCapabilitySettings items={items} components={tools} busy={busy} onChange={(key, enabled) => void toggle(key, enabled)} onConfigure={configure} />}
+    </div>
+    <div hidden={section !== 'connectors'}>
       <SettingsDetailSection heading={t('MCP 服务')} description={t('每个服务单独启停，服务内的工具在齿轮配置中分别控制。')}>
         <ExternalIntegrationSettings category="connector" />
       </SettingsDetailSection>
-    </>}
+    </div>
     {definition ? <AppModal size="wide" dialogClassName={styles.modal} ariaLabel={t(definition.label) + ' · ' + t('工具配置')} dismissable={!locked} keyboardDismissable={!locked} onClose={close}>
       <header className="ui-modal-header"><h2 className="ui-modal-title">{t(definition.label)} · {t('工具配置')}</h2>
         <button type="button" className="ui-icon-button ui-modal-close" disabled={locked} aria-label={t('关闭')} onClick={close}><X size={18} /></button></header>
-      <Tabs className={styles.tabWorkspace} selectedKey={tab} onSelectionChange={key => setTab(String(key))}>
+      <Tabs className={styles.tabWorkspace} orientation="vertical" selectedKey={tab} onSelectionChange={key => setTab(String(key))}>
       <TabList className={styles.tabs} aria-label={t('工具配置分组')}>
         {[...configurationSections, ...(editing ? [{ id: 'runtime', label: '安装与运行' }, { id: 'advanced', label: '高级' }] : [])].map(item =>
           <Tab key={item.id} id={item.id} isDisabled={locked}>{t(item.label)}</Tab>)}

@@ -5,8 +5,6 @@ import {
   Bot,
   CircleAlert,
   Gauge,
-  LockKeyhole,
-  RefreshCw,
   Timer,
   Users,
   Workflow,
@@ -16,25 +14,19 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CustomSelect } from '@/components/CustomSelect';
 import { BackendRuntimePanel } from '@/components/BackendRuntimePanel';
-import { AiOperationsLoading } from '@/components/AiOperationsLoading';
-import { WorkspacePageSkeleton } from '@/components/WorkspacePageSkeleton';
-import { DeferredContent } from '@/components/DeferredContent';
+import { AiOperationsLoadingContent } from '@/components/AiOperationsLoading';
+import { AiOperationsHeader, AiOperationsShell, type AiOperationsView } from '@/components/AiOperationsShell';
 import { DataTable } from '@/components/ui/data-table';
 import { EmptyState } from '@heroui/react/empty-state';
 import { DataTableStatus, DataTableText } from '@/components/ui/data-table-cells';
-import { WorkspaceNavigationSidebar } from '@/components/WorkspaceSidebar';
 import { useI18n } from '@/i18n/I18nProvider';
 import { readApiJson } from '@/lib/api-client';
-import { useSidebarCollapsed } from '@/hooks/useSidebarCollapsed';
 import { withWebPilotBasePath } from '@/lib/webpilot-base-path';
 import type {
   AiOperationsDashboardData,
   AiOperationsStatus,
   AiOperationsTrendPoint,
 } from '@/server/observability/ai-operations-dashboard';
-import { useTheme } from '@/theme/ThemeProvider';
-
-const rangeOptions = [7, 30, 90] as const;
 
 function formatCompactNumber(value: number, language: string) {
   return new Intl.NumberFormat(language === 'en' ? 'en-US' : 'zh-CN', {
@@ -217,22 +209,19 @@ export function AiOperationsWorkspace({ initialSidebarCollapsed = false }: { ini
       .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : '加载 AI 运营指标失败'); });
     return () => controller.abort();
   }, [attempt]);
-  return data ? <AiOperationsDashboard initialData={data} initialSidebarCollapsed={initialSidebarCollapsed} />
-    : <AiOperationsLoading initialSidebarCollapsed={initialSidebarCollapsed} error={error} onRetry={() => { setError(''); setAttempt(value => value + 1); }} />;
+  return (
+    <AiOperationsShell initialSidebarCollapsed={initialSidebarCollapsed}>
+      {data ? <AiOperationsDashboard initialData={data} /> : (
+        <AiOperationsLoadingContent error={error} onRetry={() => { setError(''); setAttempt(value => value + 1); }} />
+      )}
+    </AiOperationsShell>
+  );
 }
 
-function AiOperationsDashboard({
-  initialData,
-  initialSidebarCollapsed = false,
-}: {
-  initialData: AiOperationsDashboardData;
-  initialSidebarCollapsed?: boolean;
-}) {
+function AiOperationsDashboard({ initialData }: { initialData: AiOperationsDashboardData }) {
   const { t, language } = useI18n();
   const compactNumber = useCallback((value: number) => formatCompactNumber(value, language), [language]);
   const dateTime = (value: string) => formatDateTime(value, language);
-  const { mode: themeMode, setMode } = useTheme();
-  const { collapsed: sidebarCollapsed, toggle: toggleSidebar } = useSidebarCollapsed(initialSidebarCollapsed);
   const [data, setData] = useState(initialData);
   const [rangeDays, setRangeDays] = useState(initialData.rangeDays);
   const [requestedRangeDays, setRequestedRangeDays] = useState(initialData.rangeDays);
@@ -240,7 +229,7 @@ function AiOperationsDashboard({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const dashboardRequest = useRef<AbortController | null>(null);
-  const [activeView, setActiveView] = useState<'overview' | 'runtime'>('overview');
+  const [activeView, setActiveView] = useState<AiOperationsView>('overview');
   const [trendView, setTrendView] = useState<'usage' | 'outcome'>('usage');
 
   useEffect(() => () => dashboardRequest.current?.abort(), []);
@@ -291,75 +280,16 @@ function AiOperationsDashboard({
   const trendScopeLabel = trendUserId ? t('用户 {id}', { id: trendUserId }) : t('全部用户');
 
   return (
-    <section className={sidebarCollapsed ? 'browser-chat-layout sidebar-collapsed ai-operations-layout' : 'browser-chat-layout ai-operations-layout'}>
-      <WorkspaceNavigationSidebar
-        activeKey="/admin/ai-operations"
-        className="ai-operations-sidebar"
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={toggleSidebar}
-        onThemeChange={setMode}
-        showAiOperations
-        themeMode={themeMode}
-        translate={t}
-      >
-        <section aria-label={t('管理员')} className="browser-chat-sidebar-section ai-operations-sidebar-summary">
-          <div aria-current="page" className="ai-operations-sidebar-current">
-            <span className="ai-operations-sidebar-current-icon">
-              <Gauge aria-hidden="true" size={16} />
-            </span>
-            <span>{t('运营视图')}</span>
-          </div>
-          <small className="ai-operations-sidebar-access">
-            <LockKeyhole aria-hidden="true" size={12} />
-            <span>{t('仅用户 1 可访问')}</span>
-          </small>
-        </section>
-      </WorkspaceNavigationSidebar>
-
-      <main className="browser-chat-main ai-operations-main">
-        <div className="ai-operations-content" aria-busy={loading}>
-          <header className="ai-operations-page-header">
-            <div>
-              <div className="ai-operations-eyebrow"><Activity size={14} /> {t('管理员专属')}</div>
-              <h1>{t('AI 运营中心')}</h1>
-              <p>{t('查看 AI 对话、自动化运行、模型使用、异常任务与系统运行状态。')}</p>
-            </div>
-            {activeView === 'overview' ? <div className="ai-operations-header-controls">
-              <div className="ai-operations-range" aria-label={t('统计时间范围')}>
-                {rangeOptions.map((days) => (
-                  <button
-                    aria-pressed={selectedRangeDays === days}
-                    className={selectedRangeDays === days ? 'active' : undefined}
-                    disabled={loading}
-                    key={days}
-                    onClick={() => void loadDashboard(days, trendUserId)}
-                    type="button"
-                  >
-                    {days} {t('天')}
-                  </button>
-                ))}
-              </div>
-              <button
-                className="ai-operations-refresh"
-                disabled={loading}
-                onClick={() => void loadDashboard(rangeDays, trendUserId)}
-                type="button"
-              >
-                <RefreshCw className={loading ? 'spin' : undefined} size={15} />
-                {t('刷新')}
-              </button>
-            </div> : null}
-          </header>
-
-          <div className="ai-operations-page-tabs" role="tablist" aria-label={t("AI 运营子页面")}>
-            <button aria-selected={activeView === 'overview'} className={activeView === 'overview' ? 'active' : undefined} onClick={() => setActiveView('overview')} role="tab" type="button">{t("运营概览")}</button>
-            <button aria-selected={activeView === 'runtime'} className={activeView === 'runtime' ? 'active' : undefined} onClick={() => setActiveView('runtime')} role="tab" type="button">{t("后端状态")}</button>
-          </div>
-
-          <div hidden={activeView !== 'overview'}>
-
-          {loading ? <WorkspacePageSkeleton label={t('正在读取统计数据…')} variant="overview" showHeader={false} /> : <>
-
+    <div className="ai-operations-content" aria-busy={loading}>
+      <AiOperationsHeader
+        activeView={activeView}
+        rangeDays={selectedRangeDays}
+        loading={loading}
+        onViewChange={setActiveView}
+        onRangeChange={days => void loadDashboard(days, trendUserId)}
+        onRefresh={() => void loadDashboard(rangeDays, trendUserId)}
+      />
+      <div hidden={activeView !== 'overview'}>
           <div className="ai-operations-meta-row">
             <span>{t('时区')}：{data.timezone}</span>
             <span>{t('更新时间')}：{dateTime(data.generatedAt)}</span>
@@ -373,7 +303,7 @@ function AiOperationsDashboard({
               <MetricCard detail={t('{count} 次进程内模型调用', { count: overview.modelCalls })} icon={Bot} label={t('模型 Token')} value={compactNumber(overview.inputTokens + overview.outputTokens)} />
           </section>
 
-          <DeferredContent className="ai-operations-analysis-grid" estimatedHeight={340} label={t('正在读取统计数据…')}>
+          <div className="ai-operations-analysis-grid">
             <ChartShell
               title={t('趋势分析')}
               description={`${trendScopeLabel} · ${rangeDays} ${t('天')} · ${trendView === 'usage' ? t('按天统计对话请求与自动化运行次数') : t('按天查看成功、失败、阻塞与中断情况')}`}
@@ -409,9 +339,9 @@ function AiOperationsDashboard({
               </dl>
               <footer>{t('耗时、修复与用户按当前统计范围汇总')}</footer>
             </section>
-          </DeferredContent>
+          </div>
 
-          <DeferredContent className="ai-operations-table-grid" estimatedHeight={480} label={t('正在读取统计数据…')}>
+          <div className="ai-operations-table-grid">
             <section className="ai-operations-table-section">
               <header className="ai-operations-panel-header"><div><h2>{t('用户使用情况')}</h2><p>{t('按用户统计任务量和执行结果')}</p></div></header>
               {data.users.length ? (
@@ -461,9 +391,9 @@ function AiOperationsDashboard({
                 />
               ) : <EmptyState>{t('暂无模型使用数据')}</EmptyState>}
             </section>
-          </DeferredContent>
+          </div>
 
-          <DeferredContent className="ai-operations-lower-grid" estimatedHeight={480} label={t('正在读取统计数据…')}>
+          <div className="ai-operations-lower-grid">
             <section className="ai-operations-panel ai-operations-incidents-panel">
               <header className="ai-operations-panel-header">
                 <div>
@@ -511,14 +441,9 @@ function AiOperationsDashboard({
                 />
               ) : <EmptyState>{t('暂无目标系统使用数据')}</EmptyState>}
             </section>
-          </DeferredContent>
-          </>}
           </div>
-
-          {activeView === 'runtime' ? <BackendRuntimePanel /> : null}
-
-        </div>
-      </main>
-    </section>
+      </div>
+      {activeView === 'runtime' ? <BackendRuntimePanel /> : null}
+    </div>
   );
 }

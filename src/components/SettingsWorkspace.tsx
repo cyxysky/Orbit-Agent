@@ -1,157 +1,229 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import {
-  Bot,
-  BookOpen,
-  Brain,
-  Braces,
-  Gauge,
-  KeyRound,
-  Palette,
-  PanelLeft,
-  ShieldCheck,
-  Wrench,
-} from 'lucide-react';
-import type { EnvironmentSettingsInitialData } from '@/components/EnvironmentSettings';
-import dynamic from 'next/dynamic';
-import { WorkspaceContentSkeleton } from '@/components/WorkspaceContentSkeleton';
-import {
-  environmentSettingsTabGroups,
-  environmentSettingsTabsForUser,
-} from '@/components/environment-settings-model';
-import { WorkspaceNavigationSidebar } from '@/components/WorkspaceSidebar';
+import { BookOpen, ChevronRight, Gauge, Palette, Search, Settings2, ShieldCheck, SlidersHorizontal, Wrench, X, type LucideIcon } from 'lucide-react';
+import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { SettingsTab } from '@/config/settings';
+import type { EnvironmentSettingsTab } from '@/components/environment-settings-model';
 import { useI18n } from '@/i18n/I18nProvider';
-import { useSidebarCollapsed } from '@/hooks/useSidebarCollapsed';
-import { useTheme } from '@/theme/ThemeProvider';
+import styles from './SettingsWorkspace.module.css';
 
+const categoryIcons: Partial<Record<SettingsTab, LucideIcon>> = {
+  general: Palette,
+  model: SlidersHorizontal,
+  runtime: Gauge,
+  knowledge: BookOpen,
+  capabilities: Wrench,
+  'sensitive-data': ShieldCheck,
+};
 
-function SettingsContentLoading() {
-  const { t } = useI18n();
-  return <WorkspaceContentSkeleton label={t('正在读取配置')} />;
+export type SettingsSearchResult = {
+  id: string;
+  title: string;
+  detail: string;
+  group: string;
+  select: () => void;
+};
+
+export function SettingsSectionNav({
+  label,
+  activeId,
+  items,
+  onChange,
+}: {
+  label: string;
+  activeId: string;
+  items: readonly { id: string; label: string; icon: LucideIcon; meta?: string }[];
+  onChange: (id: string) => void;
+}) {
+  return (
+    <nav aria-label={label} className={styles.sections}>
+      {items.map(({ id, label: name, icon: Icon, meta }) => (
+        <button
+          aria-current={activeId === id ? 'true' : undefined}
+          aria-label={name}
+          data-slot="button"
+          key={id}
+          onClick={() => onChange(id)}
+          title={name}
+          type="button"
+        >
+          <Icon aria-hidden="true" size={16} />
+          <span>{name}</span>
+          {meta ? <small>{meta}</small> : null}
+        </button>
+      ))}
+    </nav>
+  );
 }
 
-const EnvironmentSettings = dynamic(() => import('@/components/EnvironmentSettings').then(module => module.EnvironmentSettings), {
-  loading: SettingsContentLoading,
-});
-
-function SettingsTabIcon({ tab }: { tab: SettingsTab }) {
-  if (tab === 'general') return <Palette size={15} />;
-  if (tab === 'model') return <Bot size={15} />;
-  if (tab === 'browser') return <PanelLeft size={15} />;
-  if (tab === 'sensitive-data') return <ShieldCheck size={15} />;
-  if (tab === 'runtime') return <Gauge size={15} />;
-  if (tab === 'knowledge') return <BookOpen size={15} />;
-  if (tab === 'capabilities') return <Wrench size={15} />;
-  if (tab === 'skills') return <Braces size={15} />;
-  if (tab === 'memory') return <Brain size={15} />;
-  if (tab === 'accounts') return <KeyRound size={15} />;
-  return <Palette size={15} />;
+function SettingsMenuBranch({ children }: { children: ReactNode }) {
+  const isPresent = useIsPresent();
+  const reduceMotion = useReducedMotion();
+  return (
+    <motion.div
+      animate={{ height: 'auto', opacity: 1, transitionEnd: { overflow: 'visible' } }}
+      aria-hidden={!isPresent || undefined}
+      className={styles.branchFrame}
+      exit={{ height: 0, opacity: 0, overflow: 'hidden' }}
+      inert={!isPresent}
+      initial={{ height: 0, opacity: 0, overflow: 'hidden' }}
+      transition={{ duration: reduceMotion ? 0 : 0.22, ease: [0.2, 0, 0, 1] }}
+    >
+      <div className={styles.branch}>{children}</div>
+    </motion.div>
+  );
 }
 
 export function SettingsWorkspace({
-  defaultUserId,
-  initialData,
-  initialSidebarCollapsed = false,
+  activeTab,
+  tabs,
+  onTabChange,
+  navigation,
+  children,
+  actions,
+  status,
+  viewKey,
+  search,
+  onSearchChange,
+  searchResults,
 }: {
-  defaultUserId: string;
-  initialData?: EnvironmentSettingsInitialData;
-  initialSidebarCollapsed?: boolean;
+  activeTab: SettingsTab;
+  tabs: readonly EnvironmentSettingsTab[];
+  onTabChange: (tab: SettingsTab) => void;
+  navigation?: ReactNode;
+  children: ReactNode;
+  actions?: ReactNode;
+  status?: ReactNode;
+  viewKey: string;
+  search: string;
+  onSearchChange: (value: string) => void;
+  searchResults: readonly SettingsSearchResult[];
 }) {
   const { t } = useI18n();
-  const { mode: themeMode, setMode } = useTheme();
-  const { collapsed: sidebarCollapsed, toggle: toggleSidebarCollapsed } = useSidebarCollapsed(initialSidebarCollapsed);
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
-  const [requestedSection, setRequestedSection] = useState<string>();
-  const visibleSettingsTabs = environmentSettingsTabsForUser(defaultUserId, defaultUserId);
-  const selectedTab = visibleSettingsTabs.some((tab) => tab.id === activeTab) ? activeTab : 'general';
-
-  function selectSettingsTab(requestedTab: SettingsTab, section?: string) {
-    const tab = requestedTab === 'browser' ? 'capabilities' : requestedTab;
-    const nextSection = requestedTab === 'browser' ? 'capability:browser' : section;
-    if (!visibleSettingsTabs.some((item) => item.id === tab)) return;
-    setRequestedSection(nextSection);
-    setActiveTab(tab);
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href);
-      url.searchParams.set('tab', tab);
-      if (nextSection) url.searchParams.set('section', nextSection);
-      else url.searchParams.delete('section');
-      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
-    }
-  }
+  const page = tabs.find(tab => tab.id === activeTab);
+  const menuId = useId();
+  const [collapsedTab, setCollapsedTab] = useState<SettingsTab | null>(null);
+  const scroll = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const firstResult = useRef<HTMLButtonElement>(null);
+  const hasQuery = search.trim().length > 0;
 
   useEffect(() => {
-    const selectTabFromLocation = () => {
-      const url = new URL(window.location.href);
-      const tab = url.searchParams.get('tab') as SettingsTab | null;
-      if (tab) selectSettingsTab(tab, url.searchParams.get('section') || undefined);
-    };
-    selectTabFromLocation();
-    window.addEventListener('popstate', selectTabFromLocation);
-    return () => window.removeEventListener('popstate', selectTabFromLocation);
-  // The visible tab list is fixed for the lifetime of the settings route.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [hasQuery, viewKey]);
 
   return (
-    <section className={sidebarCollapsed ? 'browser-chat-layout sidebar-collapsed settings-workspace-route' : 'browser-chat-layout settings-workspace-route'}>
-      <WorkspaceNavigationSidebar
-        activeKey="/settings"
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={toggleSidebarCollapsed}
-        onThemeChange={setMode}
-        showAiOperations={defaultUserId === '1'}
-        themeMode={themeMode}
-        translate={t}
-      >
-        <section className="browser-chat-sidebar-section browser-chat-settings-section">
-          <nav className="browser-chat-subnav" aria-label={t('运行配置分类')}>
-            {environmentSettingsTabGroups.map((group) => {
-              const tabs = group.tabs.flatMap((tabId) => {
-                const tab = visibleSettingsTabs.find((item) => item.id === tabId);
-                return tab ? [tab] : [];
-              });
-              if (!tabs.length) return null;
-              return (
-                <div className="browser-chat-settings-nav-group" key={group.id}>
-                  <span className="browser-chat-settings-nav-label">{t(group.label)}</span>
-                  {tabs.map((tab) => (
-                    <button
-                      aria-current={selectedTab === tab.id ? 'page' : undefined}
-                      aria-label={t(tab.label)}
-                      className={selectedTab === tab.id ? 'active' : undefined}
-                      key={tab.id}
-                      onClick={() => selectSettingsTab(tab.id)}
-                      title={t(tab.description)}
-                      type="button"
-                    >
-                      <SettingsTabIcon tab={tab.id} />
-                      <span>{t(tab.label)}</span>
-                    </button>
-                  ))}
+    <div
+      className={styles.layout}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || !hasQuery) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onSearchChange('');
+        searchInput.current?.focus();
+      }}
+    >
+      <aside className={styles.rail}>
+        <h2 className={styles.windowTitle}><Settings2 aria-hidden="true" size={21} /><span>{t('设置')}</span></h2>
+        <nav aria-label={t('运行配置分类')} className={styles.categories}>
+          {tabs.map(({ id, label }) => {
+            const Icon = categoryIcons[id] || Settings2;
+            const selected = activeTab === id;
+            const hasChildren = selected && Boolean(navigation);
+            const expanded = hasChildren && collapsedTab !== id;
+            const branchId = `${menuId}-${id}`;
+            return (
+              <div key={id}>
+                <button
+                  aria-controls={hasChildren ? branchId : undefined}
+                  aria-current={selected ? 'page' : undefined}
+                  aria-expanded={hasChildren ? expanded : undefined}
+                  aria-label={t(label)}
+                  className={styles.category}
+                  data-slot="button"
+                  onClick={() => {
+                    onSearchChange('');
+                    if (hasChildren && !hasQuery) {
+                      setCollapsedTab(expanded ? id : null);
+                      return;
+                    }
+                    setCollapsedTab(null);
+                    onTabChange(id);
+                  }}
+                  title={t(label)}
+                  type="button"
+                >
+                  <Icon aria-hidden="true" size={19} />
+                  <span>{t(label)}</span>
+                  {hasChildren ? <ChevronRight aria-hidden="true" className={styles.branchArrow} size={14} /> : null}
+                </button>
+                <div id={branchId}>
+                  <AnimatePresence initial={false}>
+                    {expanded ? <SettingsMenuBranch key={id}>{navigation}</SettingsMenuBranch> : null}
+                  </AnimatePresence>
                 </div>
-              );
-            })}
-          </nav>
-        </section>
-      </WorkspaceNavigationSidebar>
-
-      <main className="browser-chat-main">
-        <div className="browser-chat-settings-pane">
-          <EnvironmentSettings
-            activeTab={selectedTab}
-            defaultUserId={defaultUserId}
-            embedded
-            initialData={initialData}
-            initialSection={requestedSection}
-            onActiveTabChange={selectSettingsTab}
-            showTabs
-            userId={defaultUserId}
-          />
+              </div>
+            );
+          })}
+        </nav>
+      </aside>
+      <div className={styles.main}>
+        <div className={styles.toolbar}>
+          <div className={styles.search}>
+            <Search aria-hidden="true" size={17} />
+            <input
+              aria-label={t('搜索设置')}
+              onChange={event => onSearchChange(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'ArrowDown' && firstResult.current) {
+                  event.preventDefault();
+                  firstResult.current.focus();
+                }
+              }}
+              placeholder={t('搜索设置')}
+              ref={searchInput}
+              type="search"
+              value={search}
+            />
+            {search ? (
+              <button aria-label={t('清除搜索')} data-slot="button" onClick={() => { onSearchChange(''); searchInput.current?.focus(); }} type="button">
+                <X aria-hidden="true" size={16} />
+              </button>
+            ) : null}
+          </div>
+          {status ? <div aria-live="polite" className={styles.status}>{status}</div> : null}
         </div>
-      </main>
-    </section>
+        <div className={styles.viewport} ref={scroll} tabIndex={-1}>
+          {hasQuery ? (
+            <section aria-label={t('搜索设置')} className={styles.results}>
+              {searchResults.length ? searchResults.map((result, index) => (
+                <button
+                  data-slot="button"
+                  key={result.id}
+                  onClick={() => { setCollapsedTab(null); result.select(); scroll.current?.focus(); }}
+                  ref={index === 0 ? firstResult : undefined}
+                  type="button"
+                >
+                  <span><strong>{result.title}</strong>{result.detail ? <small>{result.detail}</small> : null}</span>
+                  <span>{result.group}</span>
+                  <ChevronRight aria-hidden="true" size={16} />
+                </button>
+              )) : <p role="status">{t('没有找到相关设置')}</p>}
+            </section>
+          ) : null}
+          <div className={styles.page} hidden={hasQuery}>
+            <header className={styles.pageHeader}>
+              <div>
+                <h2>{t(page?.label || '设置')}</h2>
+                {page?.description ? <p>{t(page.description)}</p> : null}
+              </div>
+              {actions ? <div className={styles.actions}>{actions}</div> : null}
+            </header>
+            <div className={`settings-workspace ${styles.formContent}`}>{children}</div>
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }

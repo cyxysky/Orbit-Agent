@@ -6,12 +6,6 @@ export type EnvironmentSettingsTab = {
   description: string;
 };
 
-export type EnvironmentSettingsTabGroup = {
-  id: 'interface' | 'ai' | 'tools' | 'system';
-  label: string;
-  tabs: SettingsTab[];
-};
-
 export const environmentSettingsTabs: EnvironmentSettingsTab[] = [
   { id: 'general', label: '外观与偏好', description: '语言与品牌' },
   { id: 'model', label: '模型与供应商', description: '模型、密钥和服务地址' },
@@ -19,13 +13,6 @@ export const environmentSettingsTabs: EnvironmentSettingsTab[] = [
   { id: 'knowledge', label: '知识库', description: '导入、管理业务知识包和下载模板' },
   { id: 'capabilities', label: '工具能力', description: '工具开关、浏览器、文件、桌面和外部连接' },
   { id: 'sensitive-data', label: '安全与隐私', description: '敏感数据过滤、检测和评测' },
-];
-
-export const environmentSettingsTabGroups: EnvironmentSettingsTabGroup[] = [
-  { id: 'interface', label: '界面', tabs: ['general'] },
-  { id: 'ai', label: 'AI 与运行', tabs: ['model', 'runtime', 'knowledge'] },
-  { id: 'tools', label: '工具与连接', tabs: ['capabilities'] },
-  { id: 'system', label: '安全与系统', tabs: ['sensitive-data'] },
 ];
 
 const administratorOnlySettingsTabs = new Set<SettingsTab>([

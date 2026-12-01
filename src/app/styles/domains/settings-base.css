@@ -23,35 +23,6 @@
   padding: 0;
 }
 
-.settings-header {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 1180px;
-}
-
-.settings-header .ghost-link {
-  color: var(--muted-strong);
-  width: max-content;
-}
-
-.settings-header .ghost-link:hover {
-  color: var(--foreground);
-}
-
-.settings-header h1 {
-  color: var(--foreground);
-  font-size: 30px;
-  font-weight: 780;
-  letter-spacing: 0;
-  margin: 0 0 8px;
-}
-
-.settings-header span {
-  color: var(--muted);
-  font-size: 14px;
-}
-
 .settings-layout {
   align-items: start;
   display: grid;
@@ -61,37 +32,6 @@
 
 .settings-layout.no-tabs {
   grid-template-columns: minmax(0, 1fr);
-}
-
-.settings-tabs {
-  display: grid;
-  gap: 6px;
-  position: sticky;
-  top: 24px;
-}
-
-.settings-tabs button {
-  background: transparent;
-  border: 0;
-  border-radius: var(--nav-item-radius);
-  color: var(--muted-strong);
-  cursor: pointer;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 760;
-  min-height: var(--nav-item-height);
-  padding: 0 var(--nav-item-padding-inline);
-  text-align: left;
-}
-
-.settings-tabs button.active {
-  background: var(--menu-selected-bg);
-  color: var(--menu-selected-foreground);
-}
-
-.settings-tabs button:hover {
-  background: var(--menu-hover-bg);
-  color: var(--menu-hover-foreground);
 }
 
 .settings-content {
@@ -212,82 +152,6 @@
 .settings-group-stack {
   display: grid;
   gap: 12px;
-}
-
-.settings-group-card {
-  background: color-mix(in srgb, var(--surface) 97%, var(--foreground));
-  border: 1px solid color-mix(in srgb, var(--border) 84%, transparent);
-  border-radius: 16px;
-  box-shadow: 0 8px 26px color-mix(in srgb, #0f172a 5%, transparent);
-  min-width: 0;
-}
-
-.settings-group-card-head {
-  align-items: center;
-  background: transparent;
-  border: 0;
-  color: var(--foreground);
-  cursor: pointer;
-  display: flex;
-  font: inherit;
-  justify-content: space-between;
-  min-height: 52px;
-  padding: 0 16px;
-  text-align: left;
-  width: 100%;
-}
-
-.settings-group-card-head h3 {
-  color: inherit;
-  font-size: 14px;
-  font-weight: 720;
-  letter-spacing: -0.01em;
-  margin: 0;
-}
-
-.settings-group-card-head svg {
-  color: var(--muted);
-  transition: transform 160ms ease;
-}
-
-.settings-group-card.is-expanded .settings-group-card-head svg {
-  transform: rotate(180deg);
-}
-
-.settings-group-card-body-frame {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  overflow: hidden;
-  transition: grid-template-rows 200ms ease, opacity 150ms ease;
-}
-
-.settings-group-card.is-expanded .settings-group-card-body-frame {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-
-.settings-group-card-body {
-  border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
-  display: grid;
-  min-height: 0;
-  overflow: hidden;
-  padding: 0 16px;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .settings-group-card-body-frame,
-  .settings-group-card-head svg {
-    transition: none;
-  }
-}
-
-.settings-group-card-body > .settings-row {
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
-}
-
-.settings-group-card-body > .settings-row:last-child {
-  border-bottom: 0;
 }
 
 .settings-workspace .input:not([data-slot], [data-slot] *) {
@@ -2573,18 +2437,6 @@
 @media (max-width: 900px) {
   .settings-layout {
     grid-template-columns: 1fr;
-  }
-
-  .settings-tabs {
-    display: flex;
-    overflow-x: auto;
-    padding-bottom: 4px;
-    position: static;
-  }
-
-  .settings-tabs button {
-    flex: 0 0 auto;
-    white-space: nowrap;
   }
 
   .settings-section-head {

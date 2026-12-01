@@ -5,10 +5,10 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import styles from './data-table-cells.module.css';
 
-export function DataTableText({ primary, secondary, href }: { primary: ReactNode; secondary?: string; href?: string }) {
+export function DataTableText({ primary, secondary, href }: { primary: ReactNode; secondary?: ReactNode; href?: string }) {
   return <div className={styles.copy}>
     {href ? <Link className={styles.primary} href={href}>{primary}</Link> : <strong className={styles.primary}>{primary}</strong>}
-    {secondary ? <small className={styles.secondary} title={secondary}>{secondary}</small> : null}
+    {secondary ? <small className={styles.secondary} title={typeof secondary === 'string' ? secondary : undefined}>{secondary}</small> : null}
   </div>;
 }
 

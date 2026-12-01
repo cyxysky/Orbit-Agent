@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from 'react';
 
-export type WorkspacePath = '/browser-chat' | '/automation' | '/admin/ai-operations' | '/settings';
+export type WorkspacePath = '/browser-chat' | '/automation' | '/admin/ai-operations';
 
 export const WorkspaceNavigationContext = createContext<{
   pendingPath: WorkspacePath | null;

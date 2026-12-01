@@ -854,87 +854,15 @@ a:not([data-slot], [data-slot] *) {
   text-align: center;
 }
 
-.custom-select-menu.has-submenu {
-  height: 440px;
+.custom-select-menu.has-footer {
   max-height: min(440px, var(--floating-layer-max-height, 440px));
 }
 
-.custom-select-submenu {
+.custom-select-menu-footer {
   border-top: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
   flex: 0 0 auto;
-  min-height: 0;
-  max-height: max(100px, calc(var(--floating-layer-max-height, 440px) - 104px));
-  overflow-y: auto;
   margin-top: 8px;
-  padding: 12px 8px 8px;
-}
-
-.custom-select-submenu-label {
-  color: var(--foreground);
-  font-size: 12px;
-  font-weight: 600;
-  margin: 0 2px 8px;
-}
-
-.custom-select-submenu-body {
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-}
-
-.custom-select-submenu-options {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
-  background: var(--panel-soft);
-  border-radius: 10px;
-  padding: 4px;
-}
-
-.custom-select-submenu-option {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  padding: 6px 4px;
-  min-height: 32px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--muted-strong);
-  font: inherit;
-  font-size: 12px;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.custom-select-submenu-option[aria-pressed="true"] {
-  background: var(--menu-selected-bg);
-  color: var(--menu-selected-foreground);
-}
-
-.custom-select-submenu-option:hover:not(:disabled):not([aria-pressed="true"]) {
-  background: var(--menu-hover-bg);
-}
-
-.custom-select-submenu-option:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
-.custom-select-submenu-option:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.custom-select-submenu-description {
-  margin: 8px 2px 0;
-  color: var(--muted);
-  font-size: 11px;
-  line-height: 1.5;
+  padding: 12px 8px 6px;
 }
 
 .browser-chat-layout.sidebar-collapsed .browser-chat-recent-section>p {

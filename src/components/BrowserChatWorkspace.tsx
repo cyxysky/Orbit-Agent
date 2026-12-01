@@ -1,10 +1,13 @@
 'use client';
 
-import { normalizeReasoningEffort, reasoningEffortOptions, type ReasoningEffortSetting } from '@/lib/reasoning-effort';
+import { normalizeReasoningEffort, type ReasoningEffortSetting } from '@/lib/reasoning-effort';
+import { ReasoningEffortSlider } from '@/components/ReasoningEffortSlider';
+import { WORKSPACE_SETTINGS_CHANGED_EVENT, type WorkspaceSettingsChange } from '@/lib/workspace-settings';
 import { normalizeBrowserChatInteractionMode, type BrowserChatInteractionMode } from '@/lib/browser-chat-interaction-mode';
 import { BrowserChatRecoveryPanel } from './BrowserChatRecoveryPanel';
 import { BrowserChatFilesPanel } from './BrowserChatFilesPanel';
-import { BrowserChatLoadingSkeleton } from './BrowserChatLoadingSkeleton';
+import { BrowserChatHeaderSkeleton, BrowserChatLoadingSkeleton } from './BrowserChatLoadingSkeleton';
+import { WorkspaceArchiveSkeleton } from './WorkspaceSkeleton';
 import { BrowserChatExportButton } from './BrowserChatExportButton';
 import { BrowserChatFailureNotice, isBrowserChatFailureNotice } from './BrowserChatFailureNotice';
 
@@ -4285,12 +4288,11 @@ const BrowserChatProcessDisclosure = memo(function BrowserChatProcessDisclosure(
 }) {
   const { t } = useI18n();
   const bodyId = useId();
-  const [expanded, setExpanded] = useState(autoOpen);
-  const [bodyMounted, setBodyMounted] = useState(autoOpen);
+  const [disclosure, setDisclosure] = useState<'closed' | 'opening' | 'open' | 'closing'>(autoOpen ? 'open' : 'closed');
   const [loadingRecords, setLoadingRecords] = useState(false);
+  const bodyShellRef = useRef<HTMLDivElement>(null);
   const loadingRecordsRef = useRef(false);
   const desiredExpandedRef = useRef(autoOpen);
-  const openFrameRef = useRef(0);
   const previousAutoOpenRef = useRef(autoOpen);
   const autoOpenedAtRef = useRef(autoOpen ? Date.now() : 0);
   const autoCloseTimerRef = useRef(0);
@@ -4303,20 +4305,31 @@ const BrowserChatProcessDisclosure = memo(function BrowserChatProcessDisclosure(
     if (autoCloseTimerRef.current) window.clearTimeout(autoCloseTimerRef.current);
     autoCloseTimerRef.current = 0;
     desiredExpandedRef.current = nextExpanded;
-    if (openFrameRef.current) cancelAnimationFrame(openFrameRef.current);
-    openFrameRef.current = 0;
-    if (!nextExpanded) {
-      setExpanded(false);
-      setBodyMounted(false);
-      onCollapse?.();
-      return;
-    }
-    setBodyMounted(true);
-    openFrameRef.current = requestAnimationFrame(() => {
-      openFrameRef.current = 0;
-      if (desiredExpandedRef.current) setExpanded(true);
+    setDisclosure(current => {
+      if (nextExpanded) return current === 'closed' || current === 'opening' ? 'opening' : 'open';
+      return current === 'closed' ? 'closed' : 'closing';
     });
-  }, [onCollapse]);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (disclosure === 'opening') {
+      const frame = requestAnimationFrame(() => {
+        if (desiredExpandedRef.current) setDisclosure('open');
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    if (disclosure !== 'closing') return undefined;
+
+    // The grid needs the records' height until its CSS transition finishes.
+    const transitions = bodyShellRef.current?.getAnimations?.() ?? [];
+    let cancelled = false;
+    void Promise.allSettled(transitions.map(transition => transition.finished)).then(() => {
+      if (cancelled || desiredExpandedRef.current) return;
+      setDisclosure('closed');
+      onCollapse?.();
+    });
+    return () => { cancelled = true; };
+  }, [disclosure, onCollapse]);
   const loadProcessRecords = useCallback(() => {
     if (!onExpand || loadingRecordsRef.current) return;
     try {
@@ -4345,10 +4358,10 @@ const BrowserChatProcessDisclosure = memo(function BrowserChatProcessDisclosure(
 
   useEffect(() => {
     const wasAutoOpen = previousAutoOpenRef.current;
-    if (autoOpen) {
-      if (!wasAutoOpen) autoOpenedAtRef.current = Date.now();
+    if (autoOpen && !wasAutoOpen) {
+      autoOpenedAtRef.current = Date.now();
       setDisclosureExpanded(true);
-    } else if (wasAutoOpen) {
+    } else if (!autoOpen && wasAutoOpen && desiredExpandedRef.current) {
       // Re-read the persisted process once the run finishes. A tool-details
       // request made while the turn was still running may only contain an
       // intermediate subset of the final traces.
@@ -4368,7 +4381,6 @@ const BrowserChatProcessDisclosure = memo(function BrowserChatProcessDisclosure(
   }, [autoOpen, loadProcessRecords, setDisclosureExpanded]);
 
   useEffect(() => () => {
-    if (openFrameRef.current) cancelAnimationFrame(openFrameRef.current);
     if (autoCloseTimerRef.current) window.clearTimeout(autoCloseTimerRef.current);
   }, []);
 
@@ -4379,6 +4391,7 @@ const BrowserChatProcessDisclosure = memo(function BrowserChatProcessDisclosure(
     return () => window.clearInterval(timer);
   }, [running]);
 
+  const expanded = disclosure === 'open';
   return (
     <section className={`browser-chat-process-disclosure${expanded ? ' is-expanded' : ''}`}>
       <button
@@ -4403,8 +4416,9 @@ const BrowserChatProcessDisclosure = memo(function BrowserChatProcessDisclosure(
         className="browser-chat-process-body-shell"
         id={bodyId}
         inert={!expanded}
+        ref={bodyShellRef}
       >
-        {bodyMounted ? (
+        {disclosure !== 'closed' ? (
           <div className="browser-chat-process-body">
             <div className="browser-chat-process-body-content">
               {loadingRecords ? (
@@ -6056,7 +6070,7 @@ function BrowserChatSafetySelector({
             {...hoverProps}
             aria-pressed={safetyMode === 'full'}
             aria-label={t('执行权限：{mode}', { mode: safetyLabel })}
-            className="browser-chat-mode-selector-trigger glass chip strict"
+            className="browser-chat-mode-selector-trigger"
             disabled={disabled}
             onClick={() => onSafetyModeChange(safetyMode === 'full' ? 'strict' : 'full')}
             type="button"
@@ -6093,7 +6107,6 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
   modelSelectionTitle,
   modelSelectionOptions,
   reasoningEffort,
-  reasoningSaving,
   onReasoningEffortChange,
   safetyMode,
   onInterrupt,
@@ -6129,7 +6142,6 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
   modelSelection: string;
   modelSelectionTitle: string;
   reasoningEffort: ReasoningEffortSetting;
-  reasoningSaving: boolean;
   onReasoningEffortChange: (value: ReasoningEffortSetting) => void;
   modelSelectionOptions: Array<{ description?: string; group?: string; label: string; selectedLabel?: string; value: string }>;
   safetyMode: BrowserChatSafetyMode;
@@ -6676,7 +6688,8 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
         createPortal(<BrowserChatReferenceContent attachment={attachment} />, node, node.dataset.referenceTokenKey)
       ))}
       <form
-        className="browser-chat-compose browser-chat-compose--reference composer"
+        className="browser-chat-compose"
+        data-drop-label={t('拖放到此处以引用标签页')}
         onDragOver={handleReferenceDragOver}
         onDrop={handleReferenceDrop}
         onSubmit={(event) => {
@@ -6684,8 +6697,6 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
           void submitDraft();
         }}
       >
-        <div aria-hidden="true" className="composer-gloss" />
-        <div aria-hidden="true" className="composer-rim" />
         <input
           ref={imageInputRef}
           className="browser-chat-image-input"
@@ -6737,7 +6748,9 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
         ) : null}
         <div
           ref={editorRef}
-          className="browser-chat-inline-editor editor"
+          aria-label={t('问问题，尽管问…')}
+          aria-multiline="true"
+          className="browser-chat-inline-editor"
           contentEditable={!busy && !loading}
           data-placeholder={t('问问题，尽管问…')}
           onClick={(event) => {
@@ -6829,7 +6842,7 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
           <div className="browser-chat-compose-tools">
             {interfaceSettings?.attachmentUploadEnabled ? <button
               aria-label={t('上传文件')}
-              className="browser-chat-attach glass attach"
+              className="browser-chat-attach"
               disabled={currentBusy || uploadingImage || attachments.length >= BROWSER_CHAT_MAX_REFERENCES}
               onClick={() => imageInputRef.current?.click()}
               type="button"
@@ -6849,22 +6862,19 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
           </div>
           <div className="browser-chat-compose-submit">
             <BrowserChatContextUsage contextUsage={contextUsage} />
-            <div className="browser-chat-model-control glass chip model">
+            <div className="browser-chat-model-control">
               <CustomSelect
                 className="browser-chat-provider-select"
                 disabled={currentBusy || loading || !modelSelectionOptions.length}
+                menuFooter={<ReasoningEffortSlider
+                  disabled={currentBusy || loading}
+                  onChange={onReasoningEffortChange}
+                  value={reasoningEffort}
+                />}
                 onChange={(value) => onModelSelectionChange(parseModelSelectionValue(value))}
                 options={compactModelSelectionOptions.length ? compactModelSelectionOptions : [{ label: t('未启用模型服务商'), value: modelSelection }]}
                 searchable
                 searchPlaceholder={t('搜索模型')}
-                submenu={{
-                  label: t('思考强度'),
-                  description: t('仅用于当前对话，实际档位以模型支持为准。'),
-                  disabled: currentBusy || loading || reasoningSaving,
-                  onChange: value => onReasoningEffortChange(normalizeReasoningEffort(value)),
-                  options: reasoningEffortOptions.map(option => ({ ...option, label: t(option.label).replace(/^.*? · /, '') })),
-                  value: reasoningEffort,
-                }}
                 tooltip={<p className="browser-chat-model-details">{modelSelectionTitle}</p>}
                 tooltipTitle={t('当前模型')}
                 tooltipWidth={280}
@@ -6883,11 +6893,10 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
                 {interrupting ? <Loader2 className="spin" size={18} /> : <Square size={16} />}
               </button>
             ) : null}
-            <RainbowButton
-              className="browser-chat-send send"
+            <button
+              className="browser-chat-send"
               disabled={(!composerText && !attachments.length && !selectedSkillIds.length) || !modelSelectionOptions.length || busy || interrupting || loading || uploadingImage}
               aria-label={t('发送')}
-              size="icon"
               type="submit"
             >
               {busy ? <Loader2 className="spin" size={18} /> : (
@@ -6896,7 +6905,7 @@ const BrowserChatComposer = memo(function BrowserChatComposer({
                   <path d="m6.23 12.03 10.2-4.19M9.92 13.71 6.3 12.08" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.72" />
                 </svg>
               )}
-            </RainbowButton>
+            </button>
           </div>
         </div>
       </form>
@@ -7001,12 +7010,10 @@ function BrowserChatManagementDialog({
             <BrowserChatManagementSettings
               activeTab={tab}
               defaultUserId={defaultUserId}
-              embedded
               key={tab}
               onSkillsChanged={onSkillsChanged}
               personalMemoryRefreshToken={personalMemoryRefreshToken}
               showSectionTitles={false}
-              showTabs={false}
               userId={defaultUserId}
             />
             <div aria-hidden="true" className="browser-chat-management-bottom-spacer" />
@@ -8030,7 +8037,7 @@ const BrowserChatEmbeddedBrowser = memo(function BrowserChatEmbeddedBrowser({
     if (!target) {
       clearEmbeddedTabDrag();
       const droppedOnComposer = point
-        ? document.elementsFromPoint(point.x, point.y).some((element) => element.closest('.browser-chat-compose--reference'))
+        ? document.elementsFromPoint(point.x, point.y).some((element) => element.closest('.browser-chat-compose'))
         : false;
       const draggedTab = visibleGroups.flatMap((group) => group.tabs).find((tab) => tab.id === dragData.tabId);
       const reference = droppedOnComposer && draggedTab ? browserChatTabReferenceFromPayload({
@@ -8577,7 +8584,7 @@ export function BrowserChatWorkspace({
   const [draftReasoningEffort, setDraftReasoningEffort] = useState<ReasoningEffortSetting>('provider-default');
   const reasoningEffort = normalizeReasoningEffort(session?.reasoningEffort ?? draftReasoningEffort);
   const reasoningSaveRef = useRef<Promise<void>>(Promise.resolve());
-  const [reasoningSaving, setReasoningSaving] = useState(false);
+  const pendingReasoningRef = useRef(new Map<string, { saved: ReasoningEffortSetting; revision: number }>());
   const [attachments, setAttachments] = useState<BrowserChatAttachment[]>([]);
   const attachmentsRef = useRef<BrowserChatAttachment[]>([]);
   const [composerResetToken, setComposerResetToken] = useState(0);
@@ -8966,8 +8973,9 @@ export function BrowserChatWorkspace({
     ))?.id || '';
   }, [lastAssistantMessageId, logs, selectedSessionRunning]);
   const hasMessages = visibleMessages.length > 0;
-  const hasChatContent = hasMessages;
-  const messageViewportPositioning = Boolean(loadingSessionHistory || loadingSessionId || (hasMessages && !messageViewportReady));
+  const waitingForSession = Boolean(loadingSessionId || (requestedSessionId && !session && loadingSessionHistory && !initialDataError));
+  const messageViewportPositioning = waitingForSession || (hasMessages && !messageViewportReady);
+  const hasChatContent = hasMessages || messageViewportPositioning;
   const toggleEmbeddedChatCollapsed = useCallback(() => {
     setEmbeddedChatCollapsed((current) => {
       const next = !current;
@@ -9330,26 +9338,36 @@ export function BrowserChatWorkspace({
   const changeReasoningEffort = useCallback((next: ReasoningEffortSetting) => {
     const targetId = session?.id;
     if (!targetId) { setDraftReasoningEffort(next); return; }
-    const previous = normalizeReasoningEffort(session.reasoningEffort);
+    const pending = pendingReasoningRef.current.get(targetId) || {
+      saved: normalizeReasoningEffort(session.reasoningEffort),
+      revision: 0,
+    };
+    const revision = ++pending.revision;
+    pendingReasoningRef.current.set(targetId, pending);
     const apply = (value: ReasoningEffortSetting) => {
       setSession(current => current?.id === targetId ? { ...current, reasoningEffort: value } : current);
       setSessions(current => current.map(item => item.id === targetId ? { ...item, reasoningEffort: value } : item));
     };
     apply(next);
-    setReasoningSaving(true);
+    const finish = () => {
+      if (pending.revision !== revision) return false;
+      pendingReasoningRef.current.delete(targetId);
+      apply(pending.saved);
+      return true;
+    };
     const save = reasoningSaveRef.current.catch(() => undefined).then(async () => {
       const response = await fetch(browserChatApiUrl(`/api/browser-chat/${encodeURIComponent(targetId)}`), {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reasoningEffort: next }),
       });
       const data = await readApiJson<{ session: BrowserChatSession }>(response, '保存思考强度失败');
-      apply(normalizeReasoningEffort(data.session.reasoningEffort));
+      pending.saved = normalizeReasoningEffort(data.session.reasoningEffort);
+      finish();
     });
     reasoningSaveRef.current = save;
     void save.catch(error => {
-      apply(previous);
-      setError(error instanceof Error ? error.message : '保存思考强度失败');
+      if (finish()) setError(error instanceof Error ? error.message : '保存思考强度失败');
     }).finally(() => {
-      if (reasoningSaveRef.current === save) { setReasoningSaving(false); reasoningSaveRef.current = Promise.resolve(); }
+      if (reasoningSaveRef.current === save) reasoningSaveRef.current = Promise.resolve();
     });
   }, [browserChatApiUrl, session?.id, session?.reasoningEffort]);
 
@@ -9364,6 +9382,43 @@ export function BrowserChatWorkspace({
     const config = normalizeRuntimeModelConfig(value);
     if (config) setModelConfig(config);
   }, []);
+
+  useEffect(() => {
+    const requests = new Map<'model' | 'runtime', AbortController>();
+    async function refresh(kind: 'model' | 'runtime') {
+      requests.get(kind)?.abort();
+      const request = new AbortController();
+      requests.set(kind, request);
+      const selectionRevision = modelSelectionRevisionRef.current;
+      const fallback = kind === 'model' ? '读取模型配置失败' : '读取运行配置失败';
+      try {
+        const response = await fetch(withWebPilotBasePath(`/api/settings/${kind}`), {
+          cache: 'no-store', signal: request.signal,
+        });
+        if (kind === 'model') {
+          const data = await readApiJson<{ config?: Partial<BrowserChatModelConfig> }>(response, fallback);
+          if (!request.signal.aborted && selectionRevision === modelSelectionRevisionRef.current) applyModelConfig(data.config);
+        } else {
+          const data = await readApiJson<{ saved?: Array<{ key?: string; value?: string }> }>(response, fallback);
+          if (!request.signal.aborted && Array.isArray(data.saved)) applyBrowserRuntimeSettings(data.saved);
+        }
+      } catch (error) {
+        if (!request.signal.aborted) setError(error instanceof Error ? error.message : fallback);
+      } finally {
+        if (requests.get(kind) === request) requests.delete(kind);
+      }
+    }
+    function handleSettingsChanged(event: Event) {
+      const kind = (event as CustomEvent<WorkspaceSettingsChange>).detail;
+      if (kind === 'model' || kind === 'runtime') void refresh(kind);
+      else if (kind === 'skills') void loadSkills();
+    }
+    window.addEventListener(WORKSPACE_SETTINGS_CHANGED_EVENT, handleSettingsChanged);
+    return () => {
+      window.removeEventListener(WORKSPACE_SETTINGS_CHANGED_EVENT, handleSettingsChanged);
+      requests.forEach(request => request.abort());
+    };
+  }, [applyBrowserRuntimeSettings, applyModelConfig, loadSkills]);
 
   const beginEmbeddedChatResize = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     const workspace = embeddedWorkspaceRef.current;
@@ -10582,9 +10637,7 @@ export function BrowserChatWorkspace({
           </WorkspaceSidebarArchiveHeader>
           <div className={loadingSessionHistory ? 'browser-chat-history-stage is-loading' : 'browser-chat-history-stage'} aria-busy={loadingSessionHistory}>
             {loadingSessionHistory ? (
-            <div className="browser-chat-history-skeleton" role="status" aria-live="polite" aria-label={t('正在加载对话')}>
-              {Array.from({ length: 6 }, (_, index) => <span aria-hidden="true" key={index} />)}
-            </div>
+            <WorkspaceArchiveSkeleton label={t('正在加载对话')} />
           ) : filteredRecentSessions.length || (!historyFilter.trim() && sessionListPage.hasMore) ? (
             <WorkspaceHistoryList
               aria-busy={loadingMoreSessions}
@@ -10905,7 +10958,14 @@ export function BrowserChatWorkspace({
 
   const renderChatPane = () => (
     <div className={`${hasChatContent ? 'browser-chat-chat-pane has-messages' : 'browser-chat-chat-pane'}${embeddedBrowserActive ? ' embedded-chat' : ''}`}>
-      {renderChatPaneHeader()}
+      {waitingForSession ? (
+        <BrowserChatHeaderSkeleton
+          toolCount={1 + Number(toolCapabilityEnabled('textEditor')) + Number(toolCapabilityEnabled('file'))
+            + Number(toolCapabilityEnabled('terminal')) + Number(browserToolEnabled && webPreviewRuntime)}
+          showRuntime={browserToolEnabled}
+          showMenu={Boolean(interfaceSettings?.showMoreMenu && browserToolEnabled && !webPreviewRuntime)}
+        />
+      ) : renderChatPaneHeader()}
 
       {initialDataError ? (
         <div className="browser-chat-initial-error" role="alert">
@@ -10914,49 +10974,58 @@ export function BrowserChatWorkspace({
         </div>
       ) : null}
 
-      {hasMessages ? (
-        <BrowserChatMessageList
-          key={`messages:${sessionUiKey}:${messageViewportGeneration}`}
-          availableSkills={skills}
-          deletableQueuedMessageIds={deletableQueuedMessageIds}
-          deletingQueuedMessageIds={deletingQueuedMessageIds}
-          generatingAutomationMessageId={generatingAutomationMessageId}
-          generatingSkillMessageId={generatingSkillMessageId}
-          historyHasMore={browserChatHasEarlierMessages(session?.history)}
-          historyLoading={loadingEarlierHistory}
-          lastAssistantMessageId={lastAssistantMessageId}
-          logIndex={logIndex}
-          messages={visibleMessages}
-          outputCycles={outputCycles}
-          onGenerateAutomationCase={generateMessageAutomationCase}
-          onGenerateSkill={generateMessageSkill}
-          onDeleteQueuedMessage={deleteQueuedMessage}
-          onLoadMessageRecords={loadMessageRecords}
-          onLoadEarlier={loadEarlierHistory}
-          onInitialPositioned={markMessageViewportReady}
-          onPreviewImage={previewAttachment}
-          onPreviewSubagent={previewSubagent}
-          onResolveToolConfirmation={resolveToolConfirmation}
-          onReplyToSubagent={replyToSubagent}
-          onResumeHumanVerification={resumeHumanVerification}
-          onSelectTool={showToolDetails}
-          onStopSubagent={stopSubagent}
-          onShowLogs={showMessageLogs}
-          pendingToolConfirmation={session?.pendingToolConfirmation}
-          previewingSubagentId={previewingSubagentId}
-          resolvingConfirmationAction={resolvingConfirmationAction}
-          resolvingConfirmationId={resolvingConfirmationId}
-          resumingHumanVerification={resumingHumanVerification}
-          replyTargetSubagentId={selectedReplySubagent?.id}
-          revealImmediately={!loadingSessionHistory && !loadingSessionId && messageViewportReady}
-          sessionAwaitingHuman={session?.turnState === 'awaiting_human'}
-          sessionId={session?.id}
-          sessionBusy={selectedSessionRunning}
-          submittedClientMessageId={submittedMessage && submittedMessage.sessionId === session?.id ? submittedMessage.clientMessageId : undefined}
-          stoppingSubagentIds={stoppingSubagentIds}
-          subagents={subagents}
-          stepsByIndex={stepsByIndex}
-        />
+      {hasChatContent ? (
+        <div aria-busy={messageViewportPositioning} className="browser-chat-message-stage">
+          {hasMessages ? (
+            <BrowserChatMessageList
+              key={`messages:${sessionUiKey}:${messageViewportGeneration}`}
+              availableSkills={skills}
+              deletableQueuedMessageIds={deletableQueuedMessageIds}
+              deletingQueuedMessageIds={deletingQueuedMessageIds}
+              generatingAutomationMessageId={generatingAutomationMessageId}
+              generatingSkillMessageId={generatingSkillMessageId}
+              historyHasMore={browserChatHasEarlierMessages(session?.history)}
+              historyLoading={loadingEarlierHistory}
+              lastAssistantMessageId={lastAssistantMessageId}
+              logIndex={logIndex}
+              messages={visibleMessages}
+              outputCycles={outputCycles}
+              onGenerateAutomationCase={generateMessageAutomationCase}
+              onGenerateSkill={generateMessageSkill}
+              onDeleteQueuedMessage={deleteQueuedMessage}
+              onLoadMessageRecords={loadMessageRecords}
+              onLoadEarlier={loadEarlierHistory}
+              onInitialPositioned={markMessageViewportReady}
+              onPreviewImage={previewAttachment}
+              onPreviewSubagent={previewSubagent}
+              onResolveToolConfirmation={resolveToolConfirmation}
+              onReplyToSubagent={replyToSubagent}
+              onResumeHumanVerification={resumeHumanVerification}
+              onSelectTool={showToolDetails}
+              onStopSubagent={stopSubagent}
+              onShowLogs={showMessageLogs}
+              pendingToolConfirmation={session?.pendingToolConfirmation}
+              previewingSubagentId={previewingSubagentId}
+              resolvingConfirmationAction={resolvingConfirmationAction}
+              resolvingConfirmationId={resolvingConfirmationId}
+              resumingHumanVerification={resumingHumanVerification}
+              replyTargetSubagentId={selectedReplySubagent?.id}
+              revealImmediately={!loadingSessionId && messageViewportReady}
+              sessionAwaitingHuman={session?.turnState === 'awaiting_human'}
+              sessionId={session?.id}
+              sessionBusy={selectedSessionRunning}
+              submittedClientMessageId={submittedMessage && submittedMessage.sessionId === session?.id ? submittedMessage.clientMessageId : undefined}
+              stoppingSubagentIds={stoppingSubagentIds}
+              subagents={subagents}
+              stepsByIndex={stepsByIndex}
+            />
+          ) : null}
+          {messageViewportPositioning ? (
+            <div className="browser-chat-session-loading-overlay">
+              <BrowserChatLoadingSkeleton label={t(waitingForSession ? '正在加载对话' : '正在定位对话')} />
+            </div>
+          ) : null}
+        </div>
       ) : (
         <BrowserChatOnboarding
           busy={currentBusy || Boolean(loadingSessionId)}
@@ -10972,11 +11041,6 @@ export function BrowserChatWorkspace({
           safetyMode={safetyMode}
         />
       )}
-      {messageViewportPositioning ? (
-        <div className="browser-chat-session-loading-overlay">
-          <BrowserChatLoadingSkeleton label={t(loadingSessionHistory || loadingSessionId ? '正在加载对话' : '正在定位对话')} />
-        </div>
-      ) : null}
 
       {chatErrorMessage ? (
         <BrowserChatToast
@@ -11008,7 +11072,7 @@ export function BrowserChatWorkspace({
           currentBusy={currentBusy}
           imageInputRef={imageInputRef}
           interrupting={interrupting}
-          loading={Boolean(loadingSessionId)}
+          loading={waitingForSession}
           loadingMoreSkills={loadingMoreSkills}
           managementActions={(
             interfaceSettings?.showMoreMenu ? <BrowserChatManagementMenu onSelect={setManagementTab} /> : null
@@ -11017,7 +11081,6 @@ export function BrowserChatWorkspace({
           modelSelectionTitle={modelSelectionDiagnostic}
           modelSelectionOptions={modelSelectionOptions}
           reasoningEffort={reasoningEffort}
-          reasoningSaving={reasoningSaving}
           onReasoningEffortChange={changeReasoningEffort}
           safetyMode={safetyMode}
           onInterrupt={interruptConversation}
@@ -11081,7 +11144,6 @@ export function BrowserChatWorkspace({
         aria-busy={messageViewportPositioning}
         className={[
           'browser-chat-main',
-          messageViewportPositioning ? 'is-positioning-chat' : '',
           embeddedBrowserActive && embeddedChatCollapsed ? 'embedded-chat-collapsed' : '',
         ].filter(Boolean).join(' ')}
       >

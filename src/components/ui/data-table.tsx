@@ -12,6 +12,7 @@ import { Select } from '@heroui/react/select';
 import { Table } from '@heroui/react/table';
 import { Layers, SearchX } from 'lucide-react';
 import { TableColumnFilter } from '@/components/ui/table-column-filter';
+import { SkeletonBlock } from '@/components/WorkspaceSkeleton';
 import type { SortDescriptor } from 'react-aria-components';
 import { useDeferredValue, useMemo, useState, type ReactNode } from 'react';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -23,10 +24,11 @@ export type DataTableColumn<T> = {
   className?: string;
   header: ReactNode;
   id: string;
+  loadingCell?: ReactNode;
   sortable?: boolean;
 };
 
-type RenderRow<T> = {
+type RenderRow<T> = { id: string; kind: 'loading' } | {
   content?: ReactNode;
   id: string;
   item: T;
@@ -58,6 +60,7 @@ export function DataTable<T>({
   emptyAction,
   emptyText,
   getRowId,
+  loading,
   minWidth,
   pagination = false,
   filterable = false,
@@ -72,6 +75,7 @@ export function DataTable<T>({
   emptyAction?: ReactNode;
   emptyText: string;
   getRowId: (item: T) => string;
+  loading?: { label: string; rows: number };
   minWidth?: number;
   pagination?: boolean;
   filterable?: boolean;
@@ -110,7 +114,10 @@ export function DataTable<T>({
   const visibleData = useMemo(() => pagination
     ? sortedData.slice((currentPage - 1) * pageSize, currentPage * pageSize)
     : sortedData, [currentPage, pageSize, pagination, sortedData]);
-  const rows = useMemo<RenderRow<T>[]>(() => visibleData.flatMap((item) => {
+  const loadingRows = loading?.rows ?? 0;
+  const rows = useMemo<RenderRow<T>[]>(() => loadingRows > 0
+    ? Array.from({ length: loadingRows }, (_, index) => ({ id: `loading:${index}`, kind: 'loading' }))
+    : visibleData.flatMap((item) => {
     const id = getRowId(item);
     const content = renderExpandedRow?.(item);
     return content
@@ -119,9 +126,9 @@ export function DataTable<T>({
         { content, id: `${id}:expanded`, item, kind: 'expanded' as const },
       ]
       : [{ id, item, kind: 'data' as const }];
-  }), [getRowId, renderExpandedRow, visibleData]);
+  }), [getRowId, loadingRows, renderExpandedRow, visibleData]);
 
-  if (data.length === 0) {
+  if (data.length === 0 && !loading) {
     return <EmptyState className="management-table-empty-state">
       <div className="management-table-empty-icon" aria-hidden="true"><Layers size={25} strokeWidth={1.25} /></div>
       <div className="management-table-empty-copy" role="status">
@@ -133,7 +140,8 @@ export function DataTable<T>({
   }
 
   return (
-    <div className="app-data-table-region">
+    <div className="app-data-table-region" aria-busy={Boolean(loading)}>
+    {loading ? <span className="sr-only" role="status">{loading.label}</span> : null}
     {activeFilters.length ? <div className="app-data-table-active-filters" aria-label={t('筛选条件')}>
       {activeFilters.map(column => <Chip className="app-data-table-filter-chip" color="default" key={column.id} size="md" variant="soft">
         <Chip.Label><span>{column.header}:</span><strong>{filters[column.id]}</strong></Chip.Label>
@@ -178,7 +186,15 @@ export function DataTable<T>({
             <div><p>{t('没有符合条件的记录')}</p><span>{t('调整筛选条件后重试，或清除筛选查看全部记录。')}</span></div>
             <Button size="sm" variant="secondary" onPress={() => { setFilters({}); setPage(1); }}>{t('清除筛选')}</Button>
           </EmptyState>}>
-            {(row) => row.kind === 'expanded' ? (
+            {(row) => row.kind === 'loading' ? (
+              <Table.Row className="app-data-table-placeholder-row" id={row.id}>
+                {columns.map((column, index) => (
+                  <Table.Cell className={column.className} key={column.id}>
+                    {column.loadingCell ?? <SkeletonBlock height={12} width={index === 0 ? '70%' : '52%'} />}
+                  </Table.Cell>
+                ))}
+              </Table.Row>
+            ) : row.kind === 'expanded' ? (
               <Table.Row id={row.id}>
                 <Table.Cell colSpan={columns.length}>{row.content}</Table.Cell>
               </Table.Row>
@@ -194,7 +210,7 @@ export function DataTable<T>({
       </Table.ScrollContainer>
     </Table>
     {pagination ? <Pagination className="app-data-table-pagination" size="sm" aria-label={t('表格分页')}>
-      <Pagination.Summary role="status">{t('共 {count} 条', { count: sortedData.length })}</Pagination.Summary>
+      <Pagination.Summary role="status">{loading ? <SkeletonBlock width={52} /> : t('共 {count} 条', { count: sortedData.length })}</Pagination.Summary>
       <div className="app-data-table-page-controls">
         <span>{t('每页')}</span>
         <Select className="app-data-table-page-size" aria-label={t('每页条数')} value={String(pageSize)} onChange={value => { if (value !== null) { setPageSize(Number(value)); setPage(1); } }}>
