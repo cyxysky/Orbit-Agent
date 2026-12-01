@@ -1,4 +1,4 @@
-import type { BrowserSession, BrowserActionResult } from './browser-session.ts';
+import type { BrowserSession, BrowserActionResult, BrowserStateSnapshot } from './browser-session.ts';
 import type { BrowserCodeAttachmentBinding, BrowserCodeCredentialBinding } from './browser-code-runner.ts';
 import type { BrowserStateCoverage } from './browser-state-reader.ts';
 import { z } from 'zod';
@@ -102,10 +102,20 @@ export async function executeBrowserSessionOperation(session: BrowserSession, co
     // after attempted input or a failed cell whose input outcome is uncertain.
     const recovery = skippedAction || (!attemptedAction && !result.ok);
     const currentState = await session.readBrowserState({ scope: 'active', maxOutputChars: data.actionFailure ? 2200 : recovery ? 8000 : 4000, abortSignal: signal })
-      .catch((error) => ({ ok: false, actual: error instanceof Error ? error.message : String(error) }));
+      .catch((error): BrowserActionResult => ({ ok: false, actual: error instanceof Error ? error.message : String(error) }));
+    const finalPage = data.finalPage as (BrowserStateSnapshot['activePage'] & { tabId?: string }) | undefined;
+    const snapshot = currentState.ok ? currentState.data as BrowserStateSnapshot | undefined : undefined;
+    const observedPage = snapshot?.activePage;
+    const observedTab = snapshot?.tabs?.find((tab) => tab.active);
+    const observedTitle = !result.ok && finalPage?.title === '' && finalPage.tabId && finalPage.tabId === observedTab?.id
+      && observedPage?.url === finalPage.url ? observedPage.title : '';
     return withVisiblePageErrors({
       ...result,
-      data: { ...data, [recovery ? 'recoveryState' : 'postActionState']: currentState },
+      data: {
+        ...data,
+        ...(observedTitle ? { finalPage: { ...finalPage, title: observedTitle } } : {}),
+        [recovery ? 'recoveryState' : 'postActionState']: currentState,
+      },
     }, currentState);
   }
   if (options.imageInputAvailable === false) return { ok: false, actual: 'Visual actions require a model with image input. Use DOM actions in hybrid mode or select an image-capable model.' };

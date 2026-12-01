@@ -5669,6 +5669,7 @@ export class BrowserSession {
     const finalUrl = finalPage.isClosed() ? '' : finalPage.url();
     const finalTitle = !execution.ok || finalPage.isClosed() ? ''
       : await step('result-page-title', () => finalPage.title());
+    const finalTabId = !execution.ok && !finalPage.isClosed() ? this.livePreviewTabId(finalPage) : undefined;
     const inferredActivity: BrowserCodeActivity = {
       actions: execution.activity?.actions || [],
       navigationChanged: execution.activity?.navigationChanged === true || finalUrl !== initialUrl,
@@ -5744,7 +5745,7 @@ export class BrowserSession {
         },
       } : {}),
       ...(returnedPage?.url === finalUrl && returnedPage.title === finalTitle
-        ? {} : { finalPage: { url: finalUrl, title: finalTitle } }),
+        ? {} : { finalPage: { url: finalUrl, title: finalTitle, ...(finalTabId ? { tabId: finalTabId } : {}) } }),
       ...(inferredActivity.surfaceTransitions?.length ? { surfaceTransitions: inferredActivity.surfaceTransitions } : {}),
       ...(emittedImagePaths.length ? { images: emittedImagePaths.map((filePath) => ({ fileName: path.basename(filePath) })) } : {}),
       ...(emittedImageErrors.length ? { imageErrors: emittedImageErrors } : {}),
