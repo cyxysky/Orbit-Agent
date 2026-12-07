@@ -33,6 +33,11 @@ export const browserCodeInputExamples = [
 const reason = z.string().trim().min(1).max(300);
 const recoveryReview = z.string().min(1).max(6000).optional().describe('After a browser failure: concise Markdown with observed screenshot state, evidence-based cause (label uncertainty), changed recovery action, verification and prevention rule. Put review here, not in assistant narrative. Only claim images actually received.');
 const stateSearchTerm = z.string().trim().min(1).max(300);
+export const browserCodeOptionsShape = {
+  screenshot: z.enum(['always', 'on-error', 'never']).optional().describe('Automatic final viewport for this code call. Defaults to always when host capture is enabled. on-error captures failure or skipped input. Explicitly emitted images are independent.'),
+  initScript: z.string().max(40_000).optional().describe('Session helper definitions, installed once per JavaScript kernel. Declare named functions or variables initialized to functions. Replacing or clearing this script starts a fresh kernel. Omit to reuse it.'),
+};
+
 export const browserStateReadShape = {
   scope: z.enum(['active', 'surface', 'all']).optional().describe('active reads the current surface or frame. surface requires a live active surface and never reads the background; omit query to enumerate its rendered options. all searches frame bodies.'),
   frame: z.string().trim().min(1).max(200).optional().describe('Read one exact frame from [frames]. Use main for the main frame.'),
@@ -50,6 +55,7 @@ const readBrowserStateParser = z.object({
 }).strict();
 const browserCodeParser = z.object({
   action: z.literal('code'),
+  ...browserCodeOptionsShape,
   reason,
   recoveryReview,
   code: z.string().min(1).max(40_000),
@@ -67,6 +73,7 @@ const waitForHumanVerificationParser = z.object({
 // even when their reason describes a code/iframe operation. Runtime parsing
 // below still validates the exact action-specific shape.
 const browserParser = z.object({
+  ...browserCodeOptionsShape,
   ...browserStateReadShape,
   action: z.enum(['code', 'state', 'waitForHumanVerification']).describe(
     'Required operation. Use code for Playwright interaction. Use state for an active-surface snapshot, or narrow it with scope/frame/selector/query and continue with the returned nextCursor.',
@@ -100,6 +107,8 @@ export function normalizeBrowserToolInput(value: unknown) {
       reason: input.reason,
       ...(input.recoveryReview !== undefined ? { recoveryReview: input.recoveryReview } : {}),
       code: input.code,
+      screenshot: input.screenshot,
+      initScript: input.initScript,
       ...(input.observationMode !== undefined ? { observationMode: input.observationMode } : {}),
       ...(input.maxOutputChars !== undefined ? { maxOutputChars: input.maxOutputChars } : {}),
     };

@@ -1043,7 +1043,9 @@ async function makeBrowserTools(
       if (id === 'knowledge') return { CAPABILITY_KNOWLEDGE_DIR: sharedKnowledgeDirectory(), CAPABILITY_KNOWLEDGE_READ_ONLY: 'true' };
       if (id === 'file') return { CAPABILITY_VISUAL_INPUT_AVAILABLE: String(imageInputAvailable) };
       if (id !== 'browser') return;
-      const violation = _args.action === 'code' ? browserCodeServiceFileDeliveryViolation(String(_args.code || '')) : undefined;
+      const violation = _args.action === 'code'
+        ? browserCodeServiceFileDeliveryViolation(String(_args.code || '')) || browserCodeServiceFileDeliveryViolation(String(_args.initScript || ''))
+        : undefined;
       if (violation) throw new Error(violation);
       const component = toolInstaller().installed(id);
       const configuration = (await managedToolConfigurations())[id];

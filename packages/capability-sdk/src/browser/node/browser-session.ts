@@ -13,6 +13,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 
 import type { Browser, BrowserContext, BrowserContextOptions, BrowserServer, ConsoleMessage, Dialog, Download as PlaywrightDownload, ElementHandle, FileChooser, Frame, LaunchOptions, Locator, Page, Worker as PlaywrightWorker } from 'patchright';
+import { captureSiteCheckpoint, restoreSiteCheckpoint, type SiteCheckpoint } from './site-checkpoint.ts';
 import { raceWithAbort, type CapabilityConfiguration } from '../../index.ts';
 import { resolveBrowserOutputPixelRatio, resolveBrowserPreviewImageFormat } from '../output-settings.ts';
 import { browserSessionGroupLabel } from '../session-group.ts';
@@ -26,7 +27,7 @@ import type { BrowserPageObservation } from './browser-page-observation.ts';
 import { applyEditableTextSelection, readEditableText, resolveEditableTextSelection, type BrowserTextSelectionSpec } from './editable-text-selection.ts';
 import { buildSnapshotViews, captureAxSnapshot, snapshotRoleIsActionable, type CapturedSnapshotFrame, type SnapshotNodeWithUid, type SnapshotRecord, type SnapshotView } from './ax-snapshot.ts';
 import { captureDomSnapshot } from './dom-snapshot.ts';
-import { BROWSER_CODE_KERNEL_RUNTIME_REVISION, browserCodeHasDeclaredBrowserAction, browserCodePolicyViolation, browserCodeReportedFailure, BrowserCodeKernel, type BrowserCodeAttachmentBinding, type BrowserCodeActivity, type BrowserCodeConnection, type BrowserCodeCredentialBinding, type BrowserCodeRuntimeStateOperation, type BrowserCodeUidReference, type BrowserCodeViewportEvidence } from './browser-code-runner.ts';
+import { BROWSER_CODE_KERNEL_RUNTIME_REVISION, compileBrowserCodeInitScript, browserCodeHasImageOperation, browserCodeHasDeclaredBrowserAction, browserCodePolicyViolation, browserCodeReportedFailure, BrowserCodeKernel, type BrowserCodeAttachmentBinding, type BrowserCodeActivity, type BrowserCodeConnection, type BrowserCodeCredentialBinding, type BrowserCodeRuntimeStateOperation, type BrowserCodeUidReference, type BrowserCodeViewportEvidence } from './browser-code-runner.ts';
 import { resolveBrowserSessionSurface, type BrowserSessionSurface } from './browser-session-surface.ts';
 import { compactDiagnosticText, isAlreadyHandledJavaScriptDialogError, shouldIgnoreConsoleError, snapshotFrameUrl, stringifyDiagnosticValue, unknownErrorMessage } from './browser-session-diagnostics.ts';
 import { isBlankBrowserUrlLike, isBlankPage } from './browser-session-page-policy.ts';
@@ -1218,6 +1219,7 @@ export class BrowserSession {
   private browserCodeConnection?: BrowserCodeConnection;
   private readonly closeHooks = new Set<() => Promise<void>>();
   private browserCodeKernel?: BrowserCodeKernel;
+  private browserCodeInitScript = '';
   private browserCodeTargetIds = new WeakMap<Page, string>();
   private browserCodeKernelRevision?: number;
   private lifecycle: BrowserSessionLifecycleState = 'idle';
@@ -1819,6 +1821,14 @@ export class BrowserSession {
     } catch {
       return false;
     }
+  }
+
+  captureCheckpoint(signal?: AbortSignal, storageKeys?: string[]) {
+    return this.withSessionOperation(active => captureSiteCheckpoint(this.activePage, active, storageKeys), signal);
+  }
+
+  restoreCheckpoint(checkpoint: SiteCheckpoint, signal?: AbortSignal) {
+    return this.withSessionOperation(active => restoreSiteCheckpoint(this.activePage, checkpoint, active), signal);
   }
 
   async exportStorageState() {
@@ -5446,7 +5456,10 @@ export class BrowserSession {
       this.browserViewportEvidence = undefined;
       const withoutSingularImagePath = { ...result };
       delete withoutSingularImagePath.referenceImagePath;
-      if (input.imageInputAvailable === false || !this.automaticBrowserScreenshotEnabled()) {
+      const payload = result.data as { actionOutcome?: string } | undefined;
+      const skipCapture = input.screenshot === 'never'
+        || (input.screenshot === 'on-error' && result.ok && payload?.actionOutcome !== 'skipped');
+      if (skipCapture || input.imageInputAvailable === false || !this.automaticBrowserScreenshotEnabled()) {
         const observation = { status: 'disabled' as const,
           disabledReason: input.imageInputAvailable === false ? ERROR_CODES.MODEL_IMAGE_INPUT_UNAVAILABLE : ERROR_CODES.AUTOMATIC_SCREENSHOT_DISABLED };
         this.latestBrowserObservation = observation;
@@ -5533,6 +5546,8 @@ export class BrowserSession {
 
   private async executeBrowserCodeCell(input: {
     code: string;
+    screenshot?: 'always' | 'on-error' | 'never';
+    initScript?: string;
     observationMode?: 'replace' | 'append' | 'keep-pair';
     imageInputAvailable?: boolean;
     runId: string;
@@ -5585,15 +5600,21 @@ export class BrowserSession {
     const executionId = randomUUID();
     const targetIds = await step('resolve-session-targets', () => this.browserCodeOwnedTargetIds(signal));
 
-    if (this.browserCodeKernel && this.browserCodeKernelRevision !== BROWSER_CODE_KERNEL_RUNTIME_REVISION) {
+    const initScript = input.initScript === undefined ? this.browserCodeInitScript : compileBrowserCodeInitScript(input.initScript);
+    if (input.imageInputAvailable === false && initScript && browserCodeHasImageOperation(initScript)) {
+      return { ok: false, actual: 'Image operations in initScript require an image-capable host.' };
+    }
+    if (this.browserCodeKernel && (this.browserCodeKernelRevision !== BROWSER_CODE_KERNEL_RUNTIME_REVISION || initScript !== this.browserCodeInitScript)) {
       await step('replace-kernel', () => this.browserCodeKernel!.close());
       this.browserCodeKernel = undefined;
     }
+    this.browserCodeInitScript = initScript;
     const browserCodeStateSessionId = this.options.browserCodeStateSessionId
       || this.options.runId
       || this.pageGroupId;
     const runtimeState = this.options.host?.runtimeState;
     const kernel = this.browserCodeKernel ||= new BrowserCodeKernel(this.browserCodeConnection, {
+      initScript,
       environment: this.runtimeEnvironment(),
       sessionGroupId: this.pageGroupId,
       runtimeState: runtimeState
@@ -5706,7 +5727,8 @@ export class BrowserSession {
       ? execution.value as Record<string, unknown> : undefined;
     const returnedEvidence = typeof execution.value === 'string' ? Boolean(execution.value.trim())
       : Array.isArray(execution.value) ? execution.value.length > 0
-      : Boolean(returnedPage && returnedPage.truncated !== true && Object.keys(returnedPage).length);
+      : typeof execution.value === 'number' || typeof execution.value === 'boolean'
+        || Boolean(returnedPage && returnedPage.truncated !== true && Object.keys(returnedPage).length);
     const observedDomUnchanged = effectiveOk && returnedEvidence && !noDeclaredActionExecuted
       && execution.executionState?.phase === 'finished' && execution.executionState.outcome === 'returned'
       && !execution.executionState.attemptedActions.length && !execution.executionState.completedActions.length
@@ -5765,7 +5787,7 @@ export class BrowserSession {
       ...(emittedImagePaths.length ? { referenceImagePath: emittedImagePaths[0], referenceImagePaths: emittedImagePaths } : {}),
     };
     if (execution.kernelReset) {
-      result.summary += ` The browserCode kernel was recycled (${execution.kernelReset.reason}); reinitialize top-level bindings and response listeners before the next code call.`;
+      result.summary += ` The browserCode kernel was recycled (${execution.kernelReset.reason}); registered initScript helpers load in the next kernel. Recreate other bindings or listeners as needed.`;
     }
     signal.throwIfAborted();
     return result;

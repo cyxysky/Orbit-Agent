@@ -1,6 +1,6 @@
 import { executeBrowserSessionOperation, type BrowserSessionCommand } from '@cjfclonedeep/capability-sdk/browser/node';
 import { z } from 'zod';
-import { browserToolInput, browserRuntimeSkill, browserCodeDescription, browserCodeInputExamples, browserVerificationInstructions, browserStateReadShape } from '@cjfclonedeep/capability-sdk/browser';
+import { browserToolInput, browserRuntimeSkill, browserCodeDescription, browserCodeOptionsShape, browserCodeInputExamples, browserVerificationInstructions, browserStateReadShape } from '@cjfclonedeep/capability-sdk/browser';
 import type { BrowserSession } from '@cjfclonedeep/capability-sdk/browser/node';
 import { type BrowserCodeAttachmentBinding, type BrowserCodeCredentialBinding } from '@cjfclonedeep/capability-sdk/browser/node';
 import { normalizeBrowserChatInteractionMode, type BrowserChatInteractionMode } from '@/lib/browser-chat-interaction-mode';
@@ -17,6 +17,7 @@ const domShape = {
   question: z.string().min(1).max(4000).optional().describe('requestUserInput: the complete user-facing question in Markdown. Preserve paragraph breaks; use headings and lists for multiple options or files. Ask for specific user-owned information or an attachment; the user reply resumes the same task.'),
   code: z.string().min(1).max(40000).optional().describe(browserCodeDescription),
   ...browserStateReadShape,
+  ...browserCodeOptionsShape,
   maxOutputChars: z.number().int().min(1000).max(200000).optional(),
   maxMs: z.number().int().min(1000).max(1800000).optional(),
   snapshotView: z.enum(['actionable', 'full', 'text']).optional().describe('snapshot only: actionable controls by default, full semantic tree, or readable text.'),

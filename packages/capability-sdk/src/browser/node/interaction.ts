@@ -3,11 +3,12 @@ import type { BrowserCodeAttachmentBinding, BrowserCodeCredentialBinding } from 
 import type { BrowserStateCoverage } from './browser-state-reader.ts';
 import { z } from 'zod';
 import { visualBrowserInputSchema } from '../interaction-schema.ts';
-import { browserCodeDescription, browserStateReadShape } from '../index.ts';
+import { browserCodeDescription, browserCodeOptionsShape, browserStateReadShape } from '../index.ts';
 import { CodedError, ERROR_CODES } from '../../errors.ts';
 
 export const browserSessionCommandShape = {
   ...visualBrowserInputSchema.shape,
+  ...browserCodeOptionsShape,
   reason: z.string().min(1).max(300).optional(),
   action: z.enum(['code','state','snapshot','dismissSurface','navigate','tabs','observe','act','images','waitForHumanVerification']),
   code: z.string().min(1).max(40000).optional().describe(browserCodeDescription),

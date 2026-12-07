@@ -38,10 +38,10 @@ export function createNodeBrowserOperations(
     ? options.credentials()
     : options.credentials;
   const execute = async (
-    input: Pick<BrowserCodeInput, 'code' | 'maxOutputChars' | 'observationMode'>,
+    input: Pick<BrowserCodeInput, 'code' | 'maxOutputChars' | 'observationMode' | 'screenshot' | 'initScript'>,
     context: CapabilityExecutionContext,
   ) => {
-    const violation = options.validateCode?.(input.code);
+    const violation = options.validateCode?.(input.code) || (input.initScript && options.validateCode?.(input.initScript));
     if (violation) return browserOperationToCapabilityResult({ ok: false, actual: violation });
     if (options.imageInputAvailable === false && browserCodeHasImageOperation(input.code)) {
       return browserOperationToCapabilityResult({
@@ -53,6 +53,8 @@ export function createNodeBrowserOperations(
       ensureStarted,
       imageInputAvailable: options.imageInputAvailable,
       code: input.code,
+      screenshot: input.screenshot,
+      initScript: input.initScript,
       observationMode: input.observationMode,
       maxOutputChars: input.maxOutputChars,
       attachments: options.attachments,

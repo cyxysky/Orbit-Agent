@@ -29,6 +29,7 @@ export const ERROR_CODES = Object.freeze({
   BROWSER_FAILED: "browser-failed",
   BROWSER_IMAGE_NOT_FOUND: "browser-image-not-found",
   BROWSER_KERNEL_OUT_OF_MEMORY: "browser-kernel-out-of-memory",
+  BROWSER_CHECKPOINT_NOT_FOUND: "browser-checkpoint-not-found",
   BROWSER_OPEN_FAILED: "browser-open-failed",
   BROWSER_OPERATION_FAILED: "browser-operation-failed",
   BROWSER_RESULT_FAILED: "browser-result-failed",

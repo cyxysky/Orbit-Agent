@@ -24,6 +24,7 @@ export type BrowserCodeConnection = {
 
 type BrowserCodeKernelInit = {
   connection: BrowserCodeConnection;
+  initScript?: string;
   ignoreHTTPSErrors?: boolean;
   playwrightEntryPath: string;
   websocketEntryPath: string;
@@ -223,6 +224,36 @@ function parseBrowserCodeAst(code: string) {
   }
 }
 
+/** Reinstall definitions on a fresh REPL without replaying a prior browser action. */
+export function compileBrowserCodeInitScript(source: string): string {
+  if (source.length > 40_000) throw new Error('initScript exceeds the 40000 character limit.');
+  const policyError = browserCodePolicyViolation(source);
+  if (policyError) throw new Error(policyError);
+  const statements = parseBrowserCodeAst(source)?.body as BrowserCodeAstNode[] | undefined;
+  const bindings = new Map<string, string>();
+  const reserved = new Set(['page', 'tab', 'context', 'browser', 'agent', 'nodeRepl', 'console', 'attachmentVault',
+    'credentialVault', 'process', 'module', 'require', 'Buffer', 'global', 'globalThis', 'eval', 'undefined', 'NaN', 'Infinity']);
+  function add(id: BrowserCodeAstNode | undefined, fn: BrowserCodeAstNode | undefined) {
+    if (id?.type !== 'Identifier' || !fn || !['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'].includes(fn.type)) {
+      throw new Error('initScript accepts named function declarations and variables initialized to functions.');
+    }
+    const name = String(id.name);
+    if (reserved.has(name) || bindings.has(name)) throw new Error('Reserved or duplicate initScript binding: ' + name);
+    bindings.set(name, 'var ' + name + ' = (' + source.slice(Number(fn.start), Number(fn.end)) + ');');
+  }
+  if (!statements) throw new Error('initScript contains invalid JavaScript.');
+  for (const statement of statements) {
+    if (statement.type === 'EmptyStatement') continue;
+    if (statement.type === 'FunctionDeclaration') add(statement.id as BrowserCodeAstNode, statement);
+    else if (statement.type === 'VariableDeclaration') {
+      for (const declaration of statement.declarations as BrowserCodeAstNode[]) {
+        add(declaration.id as BrowserCodeAstNode, declaration.init as BrowserCodeAstNode);
+      }
+    } else throw new Error('Put executable actions in code. initScript accepts helper function definitions.');
+  }
+  return [...bindings.values()].join('\n');
+}
+
 function walkBrowserCodeAst(node: BrowserCodeAstNode, visit: (node: BrowserCodeAstNode) => boolean | void) {
   if (visit(node) === false) return false;
   for (const [key, value] of Object.entries(node)) {
@@ -394,6 +425,7 @@ export type BrowserCodeRuntimeStateOperation = {
 };
 
 export type BrowserCodeKernelOptions = {
+  initScript?: string;
   environment?: Readonly<Record<string, string | undefined>>;
   executionTimeoutMs?: number;
   maxAgeMs?: number;
@@ -419,7 +451,7 @@ type PendingExecution = {
 const maxDiagnosticChars = 4_000;
 const defaultBrowserCodeKernelReadyTimeoutMs = 10_000;
 const defaultBrowserCodeExecutionTimeoutMs = 90_000;
-export const BROWSER_CODE_KERNEL_RUNTIME_REVISION = 66;
+export const BROWSER_CODE_KERNEL_RUNTIME_REVISION = 67;
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number) {
   const parsed = typeof value === 'number' ? value : Number(value);
@@ -2888,6 +2920,7 @@ function browserCodeKernelMain() {
       agent: { configurable: false, enumerable: true, value: agentRuntime, writable: false },
       browser: { configurable: false, enumerable: true, value: browserRuntime, writable: false },
     });
+    if (input.initScript) await evaluateCell(input.initScript);
     send({ type: 'ready' });
   };
 
@@ -3407,7 +3440,7 @@ export class BrowserCodeKernel {
       ? Math.max(1_000, Math.floor(input.maxOutputChars))
       : undefined;
     let attachmentBindings: BrowserCodeAttachmentBinding[] = [];
-    if (/\battachmentVault\s*\.\s*setInputFiles\s*\(/i.test(browserCodeWithoutComments(input.code))) {
+    if (/\battachmentVault\s*\.\s*setInputFiles\s*\(/i.test(browserCodeWithoutComments([this.options.initScript, input.code].join('\n')))) {
       try {
         if (!this.tempDir) throw new CodedError(ERROR_CODES.BROWSER_OPERATION_FAILED, 'browserCode attachment staging directory is unavailable.');
         attachmentBindings = (input.attachments || []).map((attachment, index) => {
@@ -3581,6 +3614,7 @@ export class BrowserCodeKernel {
     child.send({
       type: 'init',
       connection: this.connection,
+      initScript: this.options.initScript,
       ignoreHTTPSErrors: (this.options.environment?.BROWSER_IGNORE_HTTPS_ERRORS ?? process.env.BROWSER_IGNORE_HTTPS_ERRORS) === 'true',
       playwrightEntryPath,
       websocketEntryPath: browserCodeHostRequire.resolve('ws'),

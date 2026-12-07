@@ -32,7 +32,7 @@ export async function createLocalProviders({ projectRoot, stateDirectory, groups
       const { createBrowserMcpCapability } = await import('../dist/browser/mcp.js');
       const browser = config.tools?.browser || {};
       const { nodeArtifactRelativePath } = await import('../dist/file/node/artifacts.js');
-      return createBrowserMcpCapability({ maxSessions: browser.maxSessions, idleTimeoutMs: browser.idleTimeoutMs,
+      return createBrowserMcpCapability({ checkpointDirectory: path.join(stateDirectory, 'browser-checkpoints'), maxSessions: browser.maxSessions, idleTimeoutMs: browser.idleTimeoutMs,
         async resolveCredentials() {
           if (!process.env.CAPABILITY_TOOL_CONTEXT_FILE) return [];
           return JSON.parse(await readFile(process.env.CAPABILITY_TOOL_CONTEXT_FILE, 'utf8')).metadata?.credentials || [];
