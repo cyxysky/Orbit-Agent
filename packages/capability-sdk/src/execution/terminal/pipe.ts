@@ -1,22 +1,22 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { access, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { TerminalProcess } from '../../../runtime/terminal/pty-host-client.cjs';
 import { quotePowerShell, type TerminalShell } from './shell-integration.ts';
 import { windowsTerminalJobType } from './windows-job.ts';
 
-const jobAssemblies = new Map<string, Promise<string>>();
-async function windowsJobAssembly(shell: string, env: NodeJS.ProcessEnv): Promise<string> {
+const jobAssemblies = new Map<string, Promise<Buffer>>();
+async function windowsJobAssembly(shell: string, env: NodeJS.ProcessEnv): Promise<Buffer> {
   const previous = jobAssemblies.get(shell);
   if (previous) return previous;
   const build = (async () => {
     const cache = path.join(tmpdir(), 'capability-terminal-jobs');
     const digest = createHash('sha256').update(shell + windowsTerminalJobType).digest('hex').slice(0, 24);
     const assembly = path.join(cache, digest + '.dll');
-    try { await access(assembly); return assembly; } catch { /* First use of this runtime. */ }
+    try { return await readFile(assembly); } catch { /* First use of this runtime. */ }
     await mkdir(cache, { recursive: true });
     const directory = await mkdtemp(path.join(cache, 'compile-'));
     try {
@@ -36,9 +36,10 @@ async function windowsJobAssembly(shell: string, env: NodeJS.ProcessEnv): Promis
           else reject(new Error('Cannot initialize terminal process ownership: ' + stderr));
         });
       });
+      const bytes = await readFile(target);
       try { await rename(target, assembly); }
       catch (error) { try { await access(assembly); } catch { throw error; } }
-      return assembly;
+      return bytes;
     } finally { await rm(directory, { recursive: true, force: true }); }
   })();
   jobAssemblies.set(shell, build);
@@ -54,7 +55,10 @@ export async function spawnPipeTerminal(shell: Exclude<TerminalShell, 'auto'>, c
   await writeFile(source, (powerShell ? '\ufeff' : '') + command + '\n', 'utf8');
   let args = ['--noprofile', '--norc', source];
   if (powerShell) {
-    const assembly = process.platform === 'win32' ? await windowsJobAssembly(shell === 'powershell' ? 'powershell.exe' : shell, env) : undefined;
+    const assembly = process.platform === 'win32' ? path.join(directory, 'job.dll') : undefined;
+    // The system temp cache can be cleaned while the MCP server stays alive.
+    // Give each shell an assembly with the same lifetime as its command script.
+    if (assembly) await writeFile(assembly, await windowsJobAssembly(shell === 'powershell' ? 'powershell.exe' : shell, env));
     const wrapper = path.join(directory, 'exec.ps1');
     await writeFile(wrapper, '\ufeff' + `
 $ProgressPreference = 'SilentlyContinue'
